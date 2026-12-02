@@ -1,0 +1,228 @@
+-- РемКонтекст: схема БД (PostgreSQL 16). Выполняется сервером при старте, повторный запуск безопасен.
+
+CREATE TABLE IF NOT EXISTS app_meta (key text PRIMARY KEY, value text NOT NULL);
+
+-- 3. Сотрудники
+CREATE TABLE IF NOT EXISTS users (
+  id         int PRIMARY KEY,
+  full_name  text NOT NULL UNIQUE,
+  role       text NOT NULL CHECK (role IN ('director','manager','estimator','foreman','accountant','buyer')),
+  phone      text,
+  active     boolean NOT NULL DEFAULT true
+);
+
+-- 12. Поставщики
+CREATE TABLE IF NOT EXISTS suppliers (
+  id             int PRIMARY KEY,
+  name           text NOT NULL UNIQUE,
+  contact_person text,
+  phone          text
+);
+
+-- 2. Клиенты
+CREATE TABLE IF NOT EXISTS clients (
+  id            int PRIMARY KEY,
+  full_name     text NOT NULL,
+  phone         text,
+  email         text,
+  passport_data text,
+  note          text
+);
+
+-- 1. Объекты
+CREATE TABLE IF NOT EXISTS properties (
+  id            int PRIMARY KEY,
+  address       text NOT NULL,
+  client_id     int NOT NULL REFERENCES clients(id) ON DELETE CASCADE,
+  manager_id    int REFERENCES users(id),
+  foreman_id    int REFERENCES users(id),
+  status        text NOT NULL DEFAULT 'measure' CHECK (status IN ('measure','rough','finish','done','alarm')),
+  funnel_stage  text NOT NULL DEFAULT 'Лид' CHECK (funnel_stage IN ('Лид','Договор','В работе','Пауза','Сдан')),
+  property_type text,
+  total_area    numeric(8,2) NOT NULL CHECK (total_area > 0),
+  contract_date date,
+  work_start    date,
+  planned_due   date,
+  map_x         numeric(5,2),
+  map_y         numeric(5,2),
+  cadastre_no   text,
+  keys_info     text,
+  notes         text,
+  contract_no   text,
+  handed        boolean NOT NULL DEFAULT false,
+  alarm         boolean NOT NULL DEFAULT false,
+  act_signed    boolean NOT NULL DEFAULT false
+);
+
+-- 5. Номенклатура (работы и материалы)
+CREATE TABLE IF NOT EXISTS items (
+  id                 int PRIMARY KEY,
+  name               text NOT NULL,
+  unit               text NOT NULL,
+  item_type          text NOT NULL CHECK (item_type IN ('work','material')),
+  avg_purchase_price numeric(12,2),
+  sale_price         numeric(12,2),
+  sku                text,
+  supplier_id        int REFERENCES suppliers(id),
+  min_stock          numeric(12,2)
+);
+
+-- 4. Сметы (версии; последняя — рабочая, status = 'active')
+CREATE TABLE IF NOT EXISTS estimates (
+  id           int PRIMARY KEY,
+  property_id  int NOT NULL REFERENCES properties(id) ON DELETE CASCADE,
+  version_no   text NOT NULL,
+  total_amount numeric(14,2) NOT NULL DEFAULT 0,
+  status       text NOT NULL CHECK (status IN ('active','archived')),
+  created_on   date,
+  approved_at  date
+);
+
+-- 6. Позиции сметы
+CREATE TABLE IF NOT EXISTS estimate_lines (
+  id          int PRIMARY KEY,
+  estimate_id int NOT NULL REFERENCES estimates(id) ON DELETE CASCADE,
+  item_id     int NOT NULL REFERENCES items(id),
+  quantity    numeric(12,2) NOT NULL CHECK (quantity >= 0),
+  unit_price  numeric(12,2) NOT NULL CHECK (unit_price >= 0),
+  line_total  numeric(14,2) NOT NULL,
+  stage_key   text NOT NULL,
+  title       text NOT NULL,
+  factor      numeric(8,3),
+  auto_qty    boolean NOT NULL DEFAULT true,
+  crew_id     int REFERENCES users(id)
+);
+
+-- 7. Этапы / задачи
+CREATE TABLE IF NOT EXISTS tasks (
+  id                  int PRIMARY KEY,
+  property_id         int NOT NULL REFERENCES properties(id) ON DELETE CASCADE,
+  name                text NOT NULL,
+  parent_task_id      int REFERENCES tasks(id) ON DELETE SET NULL,
+  assignee_id         int REFERENCES users(id),
+  planned_start       date,
+  planned_end         date,
+  actual_start        date,
+  actual_end          date,
+  status              text NOT NULL DEFAULT 'wait' CHECK (status IN ('wait','work','done')),
+  predecessor_task_id int REFERENCES tasks(id) ON DELETE SET NULL,
+  stage_key           text NOT NULL,
+  duration_days       int NOT NULL CHECK (duration_days > 0),
+  delay_days          int NOT NULL DEFAULT 0
+);
+-- у этапа может быть несколько предшественников (ламинат ждёт и стяжку, и покраску)
+CREATE TABLE IF NOT EXISTS task_dependencies (
+  task_id       int NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+  depends_on_id int NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+  PRIMARY KEY (task_id, depends_on_id)
+);
+
+-- 8. Склад
+CREATE TABLE IF NOT EXISTS warehouse_inventory (
+  id           serial PRIMARY KEY,
+  item_id      int NOT NULL REFERENCES items(id),
+  location_type text NOT NULL CHECK (location_type IN ('central','object','transit')),
+  location_id  int NOT NULL DEFAULT 0,           -- для 'object' — id объекта
+  quantity     numeric(12,2) NOT NULL DEFAULT 0,
+  reserved_qty numeric(12,2) NOT NULL DEFAULT 0,
+  UNIQUE (item_id, location_type, location_id)
+);
+
+-- 9. Движения материалов
+CREATE TABLE IF NOT EXISTS transactions (
+  id           serial PRIMARY KEY,
+  item_id      int NOT NULL REFERENCES items(id),
+  warehouse_id int REFERENCES warehouse_inventory(id) ON DELETE SET NULL,
+  property_id  int REFERENCES properties(id) ON DELETE CASCADE,
+  quantity     numeric(12,2) NOT NULL,
+  op_type      text NOT NULL,
+  task_id      int REFERENCES tasks(id) ON DELETE SET NULL,
+  task_name    text,
+  author_id    int REFERENCES users(id),
+  op_time      text
+);
+
+-- 10. Ежедневные отчёты / чек-листы
+CREATE TABLE IF NOT EXISTS daily_reports (
+  id             serial PRIMARY KEY,
+  task_id        int NOT NULL UNIQUE REFERENCES tasks(id) ON DELETE CASCADE,
+  author_id      int REFERENCES users(id),
+  status         text NOT NULL,
+  comment        text,
+  photos         text[] NOT NULL DEFAULT '{}',
+  checklist_data jsonb NOT NULL DEFAULT '[]'
+);
+
+-- 11. Платежи
+CREATE TABLE IF NOT EXISTS payments (
+  id           int PRIMARY KEY,
+  property_id  int NOT NULL REFERENCES properties(id) ON DELETE CASCADE,
+  payment_no   int NOT NULL,
+  label        text NOT NULL,
+  pct          numeric(5,2) NOT NULL,
+  amount       numeric(14,2) NOT NULL,
+  planned_date date,
+  actual_date  date,
+  status       text NOT NULL CHECK (status IN ('paid','pending'))
+);
+
+-- 13. Заявки на закупку
+CREATE TABLE IF NOT EXISTS purchase_orders (
+  id           int PRIMARY KEY,
+  supplier_id  int NOT NULL REFERENCES suppliers(id),
+  author_id    int REFERENCES users(id),
+  status       text NOT NULL,
+  total_amount numeric(14,2) NOT NULL DEFAULT 0
+);
+
+-- Дополнительные таблицы (нужны интерфейсу)
+CREATE TABLE IF NOT EXISTS cart_items (          -- корзина заявки (голосовой ввод с объектов)
+  id serial PRIMARY KEY, item_id int NOT NULL REFERENCES items(id), quantity numeric(12,2) NOT NULL, author text
+);
+CREATE TABLE IF NOT EXISTS property_photos (
+  id serial PRIMARY KEY, property_id int NOT NULL REFERENCES properties(id) ON DELETE CASCADE,
+  room text NOT NULL, phase text NOT NULL CHECK (phase IN ('До','В процессе','После')), photo_date date, hue int
+);
+CREATE TABLE IF NOT EXISTS timeline_events (     -- неизменяемая лента: кто, когда, с какого IP
+  id serial PRIMARY KEY, property_id int NOT NULL REFERENCES properties(id) ON DELETE CASCADE,
+  event_date date NOT NULL, event_time text, actor text NOT NULL, event_text text NOT NULL, ip text
+);
+CREATE TABLE IF NOT EXISTS claims (              -- рекламации
+  id serial PRIMARY KEY, property_id int NOT NULL REFERENCES properties(id) ON DELETE CASCADE,
+  claim_text text NOT NULL, status text NOT NULL CHECK (status IN ('new','work','closed')),
+  priority text NOT NULL DEFAULT 'Блокирующий', created_ms bigint, reaction_time text
+);
+CREATE TABLE IF NOT EXISTS change_requests (     -- согласования с клиентом
+  property_id int PRIMARY KEY REFERENCES properties(id) ON DELETE CASCADE,
+  status text NOT NULL, line_id int, qty numeric(12,2), request_text text, options jsonb NOT NULL
+);
+CREATE TABLE IF NOT EXISTS notifications (
+  id serial PRIMARY KEY, property_id int REFERENCES properties(id) ON DELETE CASCADE,
+  kind text NOT NULL, message text NOT NULL, op_time text
+);
+
+CREATE INDEX IF NOT EXISTS ix_properties_manager ON properties(manager_id);
+CREATE INDEX IF NOT EXISTS ix_tasks_property ON tasks(property_id);
+CREATE INDEX IF NOT EXISTS ix_lines_estimate ON estimate_lines(estimate_id);
+CREATE INDEX IF NOT EXISTS ix_tx_property ON transactions(property_id);
+CREATE INDEX IF NOT EXISTS ix_payments_property ON payments(property_id);
+
+-- Справочники
+INSERT INTO users(id,full_name,role,phone) VALUES
+ (1,'Орлов Д.','manager','+7 495 100-00-01'),(2,'Лебедева Н.','manager','+7 495 100-00-02'),
+ (3,'Громов П.','foreman','+7 916 100-00-03'),(4,'Фомин К.','foreman','+7 916 100-00-04'),(5,'Ершов А.','foreman','+7 916 100-00-05'),
+ (6,'Ковалёв С.','director','+7 495 100-00-06'),(7,'Мельникова Т.','accountant','+7 495 100-00-07')
+ON CONFLICT DO NOTHING;
+INSERT INTO suppliers(id,name,contact_person,phone) VALUES
+ (1,'СтройМаркет','Алексей','+7 495 120-44-10'),(2,'Тиккурила Центр','Марина','+7 495 330-18-02'),(3,'ПаркетСити','Игорь','+7 499 640-77-31')
+ON CONFLICT DO NOTHING;
+INSERT INTO items(id,name,unit,item_type,avg_purchase_price,sale_price,sku,supplier_id,min_stock) VALUES
+ (1,'Ротбанд Knauf, 30 кг','мешок','material',560,640,'KN-R30',1,50),
+ (2,'Кабель ВВГнг 3×2.5','п.м.','material',80,95,'VV-325',1,300),
+ (3,'Гофра ПВХ 20 мм','п.м.','material',15,22,'GF-20',1,200),
+ (4,'Подрозетник 68 мм','шт','material',22,35,'PD-68',1,100),
+ (5,'Краска Tikkurila Euro Power 7, 9 л','банка','material',3400,3900,'TK-EP7-9',2,12),
+ (6,'Клей плиточный Ceresit CM11','мешок','material',440,520,'CR-CM11',1,20),
+ (7,'Ламинат 33 класс, Дуб светлый','м²','material',1050,1250,'LM-33-DS',3,60),
+ (8,'Грунтовка глубокого проникновения','л','material',70,95,'GR-10',1,10)
+ON CONFLICT DO NOTHING;

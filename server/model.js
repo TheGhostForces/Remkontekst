@@ -38,9 +38,8 @@ function sched(tasks, startOff) {
 function stat(p, tasks) {
   if (p.alarm) return 'alarm';
   if (p.handed) return 'done';
-  const on = k => tasks.find(t => t.k === k).status !== 'wait';
-  if (['tile', 'paint', 'lam'].some(on)) return 'finish';
-  if (['dem', 'el', 'pl', 'sh', 'st'].some(on)) return 'rough';
+  if (tasks.some(t=>t.status!=='wait'&&t.phase==='finish')) return 'finish';
+  if (tasks.some(t=>t.status!=='wait')) return 'rough';
   return 'measure';
 }
 function haversine(la1, lo1, la2, lo2) {

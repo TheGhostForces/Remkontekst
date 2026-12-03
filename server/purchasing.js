@@ -2,7 +2,7 @@
 
 const { createHash } = require('node:crypto');
 
-const { NORM } = require('./model');
+
 
 
 
@@ -28,7 +28,7 @@ function calculatePlan(tasks, stock, transit, items) {
   }
   const catalog = new Map(items.map(item => [item.id, item]));
   for (const task of tasks) {
-    for (const [id, factor] of Object.entries(NORM[task.stage_key] || {})) {
+    for (const [id, factor] of Object.entries(task.material_norms || {})) {
       const item = catalog.get(+id);
       if (!item) continue;
       const taskQuantity = Math.round(factor * Number(task.total_area) * 10) * 10;
@@ -49,7 +49,7 @@ function calculatePlan(tasks, stock, transit, items) {
 }
 
 async function purchasePlan(q) {
-  const tasks = await q(`SELECT t.property_id, t.stage_key, p.total_area, t.planned_start::text due
+  const tasks = await q(`SELECT t.property_id, t.material_norms, p.total_area, t.planned_start::text due
     FROM tasks t JOIN properties p ON p.id=t.property_id
     WHERE NOT p.handed AND p.funnel_stage IN ('Договор','В работе') AND t.status<>'done'
       AND t.planned_start>=current_date AND t.planned_start<current_date+7
@@ -61,7 +61,7 @@ async function purchasePlan(q) {
     GROUP BY o.property_id, o.status, l.item_id`);
   const items = await q(`SELECT i.id, i.name, i.sku, i.unit, i.avg_purchase_price, i.supplier_id, s.name supplier_name
     FROM items i JOIN suppliers s ON s.id=i.supplier_id
-    WHERE i.item_type='material' AND i.avg_purchase_price IS NOT NULL`);
+    WHERE i.stocked AND i.avg_purchase_price IS NOT NULL`);
   return calculatePlan(tasks, stock, transit, items);
 }
 

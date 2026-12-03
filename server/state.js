@@ -69,12 +69,12 @@ async function loadState(scope) {
   const ids = props.map(p => p.id);
   const poRoles = ['director', 'manager', 'accountant', 'buyer'].includes(scope.role);
   const canReadFinance = ['director', 'manager', 'accountant'].includes(scope.role);
-  const [tasks, deps, reps, ests, lines, pays, photos, tl, claims, crs, docs, handovers, tx, notes, cart, pos, inv, items, sups, ver, open, todaySec, shifts, materialCosts] = await Promise.all([
+  const [tasks, deps, reps, ests, lines, pays, photos, tl, claims, crs, docs, handovers, tx, notes, cart, pos, inv, items, sups, ver, open, todaySec, shifts, materialCosts, templates, roster] = await Promise.all([
     q('SELECT t.*, u.full_name owner FROM tasks t LEFT JOIN users u ON u.id=t.assignee_id WHERE t.property_id=ANY($1) ORDER BY t.id', [ids]),
     q('SELECT d.task_id, t.stage_key FROM task_dependencies d JOIN tasks t ON t.id=d.depends_on_id WHERE t.property_id=ANY($1) ORDER BY d.depends_on_id', [ids]),
     q('SELECT r.task_id, r.checklist_data FROM daily_reports r JOIN tasks t ON t.id=r.task_id WHERE t.property_id=ANY($1)', [ids]),
     q('SELECT * FROM estimates WHERE property_id=ANY($1) ORDER BY id', [ids]),
-    q(`SELECT l.*, e.property_id, i.unit, u.full_name crew FROM estimate_lines l JOIN estimates e ON e.id=l.estimate_id AND e.status='active'
+    q(`SELECT l.*, e.property_id, i.unit, i.stocked, u.full_name crew FROM estimate_lines l JOIN estimates e ON e.id=l.estimate_id AND e.status='active'
        JOIN items i ON i.id=l.item_id LEFT JOIN users u ON u.id=l.crew_id WHERE e.property_id=ANY($1) ORDER BY l.id`, [ids]),
     q('SELECT * FROM payments WHERE property_id=ANY($1) ORDER BY property_id, payment_no', [ids]),
     q('SELECT * FROM property_photos WHERE property_id=ANY($1) ORDER BY id', [ids]),
@@ -95,7 +95,7 @@ async function loadState(scope) {
       LEFT JOIN properties p ON p.id=o.property_id
       WHERE $1<>'manager' OR o.property_id IS NULL OR p.manager_id=$2 ORDER BY o.id DESC`, [scope.role, scope.uid]) : [],
     isClient ? [] : q("SELECT * FROM warehouse_inventory WHERE (location_type='object' AND location_id=ANY($1)) OR ($2 AND location_type IN ('central','transit')) ORDER BY id", [ids, office]),
-    q("SELECT i.*, s.name sup FROM items i LEFT JOIN suppliers s ON s.id=i.supplier_id WHERE i.id<100 ORDER BY i.id"),
+    q('SELECT i.*, s.name sup, ph.item_id IS NOT NULL photo FROM items i LEFT JOIN suppliers s ON s.id=i.supplier_id LEFT JOIN catalog_photos ph ON ph.item_id=i.id WHERE i.stocked ORDER BY i.id'),
     q('SELECT name, phone FROM suppliers ORDER BY id'),
     q("SELECT key,value FROM app_meta WHERE key IN ('version','offline_epoch')"),
     scope.uid ? q("SELECT property_id, extract(epoch from now()-started_at)::int sec FROM shifts WHERE user_id=$1 AND ended_at IS NULL", [scope.uid]) : [],
@@ -107,6 +107,8 @@ async function loadState(scope) {
       FROM transactions t JOIN items i ON i.id=t.item_id
       WHERE t.property_id=ANY($1) AND t.op_type IN ('writeoff_auto','writeoff_manual') AND t.quantity < 0
       GROUP BY t.property_id`, [ids]) : [],
+    ['director','manager'].includes(scope.role) ? q('SELECT id,name FROM project_templates ORDER BY id') : [],
+    ['director','manager','estimator'].includes(scope.role) ? q("SELECT id,full_name name,role FROM users WHERE active AND role IN ('manager','foreman') ORDER BY full_name,id") : [],
   ]);
   const depBy = by(deps, 'task_id'), repBy = by(reps, 'task_id');
   const T = by(tasks, 'property_id'), E = by(ests, 'property_id'), L = by(lines, 'property_id');
@@ -124,10 +126,10 @@ async function loadState(scope) {
       notes: p.notes || '', contract: p.contract_no, actSigned: p.act_signed,
       tasks: (T[p.id] || []).map(t => ({
         id: t.id, k: t.stage_key, n: t.name, dur: t.duration_days, after: (depBy[t.id] || []).map(d => d.stage_key), status: t.status,
-        delay: t.delay_days, owner: t.owner, as: off(t.actual_start), ae: off(t.actual_end), cl: repBy[t.id] ? repBy[t.id][0].checklist_data : [],
+        phase: t.phase, delay: t.delay_days, owner: t.owner, as: off(t.actual_start), ae: off(t.actual_end), cl: repBy[t.id] ? repBy[t.id][0].checklist_data : [],
       })),
       est: (L[p.id] || []).map(l => ({ id: l.id, stage: l.stage_key, name: l.title, unit: l.unit, f: +l.factor, price: +l.unit_price,
-        item: l.item_id < 100 ? l.item_id : 0, qty: +l.quantity, auto: l.auto_qty, crew: l.crew })),
+        item: l.stocked ? l.item_id : 0, qty: +l.quantity, auto: l.auto_qty, crew: l.crew })),
       pay: (P[p.id] || []).map(x => ({ no: x.payment_no, label: x.label, pct: +x.pct, paid: x.status === 'paid', due: off(x.planned_date) })),
       verLabel: active ? active.version_no : '1.0',
       ver: (E[p.id] || []).filter(e => e.status === 'archived').map(e => ({ v: e.version_no, total: +e.total_amount, d: off(e.created_on) })),
@@ -159,7 +161,8 @@ async function loadState(scope) {
     ...(canReadFinance ? { shifts } : {}),
     me: { id: scope.uid || null, name: scope.name, role: scope.role, pid: scope.pid || null,
       shift: sh ? { property: sh.property_id, sec: sh.sec } : null, todaySec: todaySec[0].s },
-    items: items.map(i => ({ id: i.id, n: i.name, sku: i.sku, unit: i.unit, sup: i.sup, min: +i.min_stock, price: +i.sale_price })),
+    templates, roster,
+    items: items.map(i => ({ id: i.id, n: i.name, sku: i.sku, unit: i.unit, sup: i.sup, min: +i.min_stock, price: +i.sale_price, photo:i.photo })),
     suppliers: Object.fromEntries(sups.map(s => [s.name, s.phone])),
     tx: tx.map(t => ({ h: t.op_time, item: t.item_id, qty: +t.quantity, obj: t.property_id, task: t.task_name, who: t.who })),
     notes: notes.map(n => ({ txt: n.message, kind: n.kind, h: n.op_time, objId: n.property_id })),

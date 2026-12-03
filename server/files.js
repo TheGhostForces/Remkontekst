@@ -85,4 +85,4 @@ const wipe = () => {
   fs.mkdirSync(UP, { recursive: true });
   for (const f of fs.readdirSync(UP)) fs.rmSync(path.join(UP, f), { recursive: true, force: true });
 };
-module.exports = { upload, download, wipe, storeChecklistPhoto, storeGeneratedDocument, canReadHandover };
+module.exports = { upload, download, wipe, storeChecklistPhoto, storeGeneratedDocument, canReadHandover, sniff };

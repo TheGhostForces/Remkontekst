@@ -45,7 +45,7 @@ function createActPdf(snapshot, signature) {
 function createWarrantyPdf(snapshot) {
   const title = `Гарантийный паспорт №${snapshot.number}`;
   const header = ['Этап', 'Гарантия с даты сдачи'].map(text => ({text, bold: true}));
-  const rows = snapshot.stages.map(stage => [stage.name, stage.years === 5 ? '5 лет' : '2 года']);
+  const rows = snapshot.stages.map(stage => [stage.name, new Intl.NumberFormat('ru-RU',{style:'unit',unit:'year',unitDisplay:'long'}).format(stage.years)]);
   return renderPdf(title, [
     ...identity(snapshot, title),
     {table: {headerRows: 1, widths: ['*', 150], body: [header, ...rows]}, layout: 'lightHorizontalLines'},
@@ -63,11 +63,11 @@ async function issueDocuments(x, property, handoverDate) {
   const lines = await x.q(`SELECT l.title, i.unit, l.quantity, l.line_total
     FROM estimate_lines l JOIN items i ON i.id=l.item_id WHERE l.estimate_id=$1 ORDER BY l.id`, [estimate.id]);
   if (!lines.length) return null;
-  const tasks = await x.q(`SELECT t.stage_key, t.name, t.assignee_id, u.full_name
+  const tasks = await x.q(`SELECT t.warranty_years, t.name, t.assignee_id, u.full_name
     FROM tasks t LEFT JOIN users u ON u.id=t.assignee_id WHERE t.property_id=$1 ORDER BY t.id`, [property.id]);
   const stages = tasks.map(t => ({
     name: t.name, assigneeId: t.assignee_id, assigneeName: t.full_name,
-    years: t.stage_key === 'el' || t.stage_key === 'pl' ? 5 : 2,
+    years: t.warranty_years ?? 2,
   }));
   const [{number}] = await x.q("SELECT nextval(pg_get_serial_sequence('handover_packages','id'))::int number");
   const snapshot = {

@@ -165,4 +165,56 @@ const JPEG=Buffer.concat([Buffer.from([0xFF,0xD8,0xFF,0xE0]),Buffer.alloc(40,1)]
  // чужая рекламация
  ok('accountant can read finance and timesheet',(await acc.st()).shifts?.some(s=>s.property===1)&&(await acc.st()).objs[0].finance?.materials>=3200);
  ok('unknown op',(await orl.op('hack.all',{})).s===404);
+ // справочники и настройки
+ const fixture=randomUUID().slice(0,8);
+ const catalog=await dir.req('GET','/api/settings');
+ ok('director sees catalogs without employee password hashes',catalog.s===200&&catalog.j.templates.some(t=>t.id===1)&&catalog.j.employees.every(u=>!Object.hasOwn(u,'password_hash')));
+ ok('manager cannot read settings',(await orl.req('GET','/api/settings')).s===403);
+ ok('manager cannot mutate settings',(await orl.op('settings.supplier.save',{name:'Чужой поставщик'})).s===403);
+ const supplied=await dir.op('settings.supplier.save',{name:'Тестовый поставщик '+fixture,contact:'Ирина',email:'orders@example.test'});
+ ok('supplier created',supplied.s===200,supplied.j?.error);
+ const material={name:'Контрольный материал',type:'material',unit:'шт',sale:120,sku:'TEST-CAT-'+fixture,supplier:supplied.j?.result?.id,cost:70,minimum:3};
+ const addedMaterial=await dir.op('settings.item.save',material);
+ const item=addedMaterial.j?.result?.id;
+ ok('new stocked material visible for buyer',addedMaterial.s===200&&(await buy.st()).items.some(i=>i.id===item),addedMaterial.j?.error);
+ ok('duplicate material SKU rejected',(await dir.op('settings.item.save',material)).s===409);
+ const pictured=await dir.req('POST','/api/catalog/photos/'+item,null,JPEG,{'Content-Type':'image/jpeg'});
+ ok('catalog photo is stored and served to staff',pictured.s===200&&(await buy.req('GET','/api/catalog/photos/'+item)).r.headers.get('content-type')==='image/jpeg');
+ ok('client cannot download catalog photo',(await cl.req('GET','/api/catalog/photos/'+item)).s===404);
+ const newWork=await dir.op('settings.item.save',{name:'Тестовый вид работ '+fixture,type:'work',unit:'м²',sale:200});
+ ok('work type created',newWork.s===200);
+ const stage=(k,n,after,norms={})=>({k,n,after,norms,dur:2,phase:'finish',warranty:3,cl:['Фото результата']});
+ const template={name:'Тестовый шаблон '+fixture,stages:[stage('prep','Подготовительный этап',[]),stage('finish','Итоговый этап',['prep'],{[item]:2})],
+  lines:[{stage:'prep',item:newWork.j?.result?.id,factor:1,price:null},{stage:'finish',item,factor:2,price:null}]};
+ ok('template rejects dependency cycles',(await dir.op('settings.template.save',{...template,stages:[...template.stages].reverse()})).s===400);
+ const savedTemplate=await dir.op('settings.template.save',template);
+ const templateId=savedTemplate.j?.result?.id;
+ ok('template with custom stages and norms saved',savedTemplate.s===200,savedTemplate.j?.error);
+ const created=await orl.op('property.create',{addr:'ул. Шаблонная, 1',client:'Тест шаблона',phone:'+7 900 000-01-02',area:10,templateId});
+ const custom=created.j?.state?.objs.find(o=>o.id===created.j?.result?.id);
+ ok('selected template creates stages, checklist, and estimate',created.s===200&&custom?.tasks.length===2&&custom.tasks[1].after[0]==='prep'&&custom.tasks[1].cl.length===1&&custom.est[1].qty===20&&custom.est[1].price===120,created.j?.error);
+ template.stages[1].norms[item]=4;template.stages[1].n='Другая отделка';template.lines[1].factor=4;
+ const changedTemplate=await dir.op('settings.template.save',{...template,id:templateId});
+ const oldCustom=changedTemplate.j?.state?.objs.find(o=>o.id===custom?.id);
+ ok('template edits preserve existing project names and estimate',changedTemplate.s===200&&oldCustom?.tasks[1].n==='Итоговый этап'&&oldCustom.est[1].qty===20);
+ const customPhoto=await dir.req('POST','/api/files?property='+custom?.id+'&kind=photo',null,JPEG,{'Content-Type':'image/jpeg'});
+ const counted=await dir.op('inventory.check',{property:custom?.id,counts:[{item,qty:50}]});
+ let finished=customPhoto.s===200&&counted.s===200;
+ for(const k of ['prep','finish']){
+  finished&&=(await dir.op('checklist.photo',{property:custom?.id,k,i:0,fileId:customPhoto.j?.id})).s===200;
+  finished&&=(await dir.op('checklist.toggle',{property:custom?.id,k,i:0,done:true})).s===200;
+  finished&&=(await dir.op('task.complete',{property:custom?.id,k})).s===200;
+ }
+ ok('existing project writes off using the frozen norm',finished&&(await dir.st()).ST.obj[custom.id][item]===30);
+ const employee={name:'Проверка доступа '+fixture,login:'test.catalog.'+fixture,role:'buyer',active:true,rate:0,password:'catalog-test-1234'};
+ const hired=await dir.op('settings.employee.save',employee);
+ const uid=hired.j?.result?.id;
+ const newcom=new C();ok('new employee can log in',hired.s===200&&(await newcom.login(employee.login,employee.password)).s===200,hired.j?.error);
+ const blocked=await dir.op('settings.employee.save',{id:uid,name:employee.name,active:false});
+ ok('blocking revokes the existing session',blocked.s===200&&(await newcom.req('GET','/api/state')).s===401,blocked.j?.error);
+ const password='catalog-update-1234';
+ const restored=await dir.op('settings.employee.save',{id:uid,name:employee.name,active:true,password});
+ ok('old password rejected and new password works',restored.s===200&&(await newcom.login(employee.login,employee.password)).s===401&&(await newcom.login(employee.login,password)).s===200,restored.j?.error);
+ const changedPassword=await dir.op('settings.employee.save',{id:uid,name:employee.name,password:'catalog-final-1234'});
+ ok('password change revokes open session',changedPassword.s===200&&(await newcom.req('GET','/api/state')).s===401);
  console.log(`pass ${pass}, fail ${bad}`);process.exit(bad?1:0)})();

@@ -1,5 +1,6 @@
 'use strict';
 const crypto = require('crypto');
+const { pool } = require('./db');
 const SECRET = process.env.SESSION_SECRET || crypto.randomBytes(32).toString('hex');
 if (!process.env.SESSION_SECRET) console.warn('SESSION_SECRET не задан: сессии сбросятся при перезапуске сервера');
 const TTL = 12 * 3600;
@@ -32,9 +33,21 @@ const fails = new Map();
 const tooMany = ip => { const f = fails.get(ip); return f && f.reset > Date.now() && f.n >= 10; };
 const fail = ip => { const f = fails.get(ip); if (!f || f.reset < Date.now()) fails.set(ip, { n: 1, reset: Date.now() + 15 * 60e3 }); else f.n++; };
 
-function authenticate(req, res, next) {
+async function authenticate(req, res, next) {
   const p = unsign(cookies(req).rk_session);
   if (!p) return res.status(401).json({ error: 'Требуется вход' });
+  if (p.role !== 'client') {
+    try {
+      const {rows:[current]}=await pool.query('SELECT full_name,role,active,auth_version FROM users WHERE id=$1',[p.uid]);
+      if (!current?.active || current.role!==p.role || current.auth_version!==(p.rev??0)) {
+        return res.status(401).json({error:'Сессия истекла. Войдите снова'});
+      }
+      p.name=current.full_name;
+    } catch (error) {
+      console.error('Ошибка проверки сессии', error.message);
+      return res.status(503).json({error:'Не удалось проверить сессию. Попробуйте позже'});
+    }
+  }
   req.user = p; req.ip2 = clientIp(req); next();
 }
 module.exports = { hash, verify, sign, unsign, cookies, setCookie, clientIp, tooMany, fail, authenticate };

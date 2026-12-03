@@ -10,6 +10,8 @@ const { purchasePlan, planSignature, loadPurchaseOrder } = require('./purchasing
 const { createOrderPdf } = require('./purchase-pdf');
 const { sendSms } = require('./sms');
 const { seedDatabase } = require('./seed');
+const { initializeTemplates } = require('./project-templates');
+const { loadSettings } = require('./settings');
 const files = require('./files');
 
 const q = (s, p) => pool.query(s, p).then(r => r.rows);
@@ -31,6 +33,7 @@ async function init() {
     await pool.query("INSERT INTO app_meta(key,value) VALUES('seeded_v2','1')");
     console.log('Демо-данные загружены в БД');
   }
+  await initializeTemplates(pool);
 }
 
 const app = express();
@@ -64,7 +67,7 @@ app.post('/api/login', express.json(), wrap(async (req, res) => {
   const { login, password } = req.body || {};
   const u = (await q('SELECT * FROM users WHERE login=$1 AND active', [String(login || '').trim().toLowerCase()]))[0];
   if (!u || !auth.verify(String(password || ''), u.password_hash)) { auth.fail(ip); return res.status(401).json({ error: 'Неверный логин или пароль' }); }
-  auth.setCookie(res, auth.sign({ uid: u.id, role: u.role, name: u.full_name }));
+  auth.setCookie(res, auth.sign({ uid: u.id, role: u.role, name: u.full_name, rev:u.auth_version }));
   res.json({ ok: true, role: u.role });
 }));
 app.post('/api/client-login', express.json(), wrap(async (req, res) => {
@@ -103,6 +106,22 @@ app.get(['/api/purchase-orders/:id', '/api/purchase-orders/:id/pdf'], auth.authe
     return res.type('application/pdf').attachment('order-' + id + '.pdf').send(pdf);
   }
   res.json(order);
+}));
+
+app.get('/api/settings', auth.authenticate, wrap(async (req,res) => {
+  if (req.user.role!=='director') throw new Err('Недостаточно прав для этого действия',403);
+  res.set('Cache-Control','no-store').json(await loadSettings(q));
+}));
+app.get('/api/catalog/photos/:id', auth.authenticate, wrap(async (req,res) => {
+  const id=Number(req.params.id);
+  if (req.user.role==='client'||!Number.isInteger(id)||id<1||id>2147483647) throw new Err('Фото не найдено',404);
+  const [photo]=await q('SELECT mime,data FROM catalog_photos WHERE item_id=$1',[id]);
+  if (!photo) throw new Err('Фото не найдено',404);
+  res.set('Cache-Control','no-store').type(photo.mime).send(photo.data);
+}));
+app.post('/api/catalog/photos/:id', auth.authenticate, express.raw({type:()=>true,limit:'4mb'}), wrap(async(req,res)=>{
+  const result=await apply(req.user,req.ip2,'settings.item.photo',{id:req.params.id},undefined,req.body);
+  res.json(result);
 }));
 
 app.get('/api/state', auth.authenticate, wrap(async (req, res) => res.set('Cache-Control', 'no-store').json(await loadState(scope(req.user)))));

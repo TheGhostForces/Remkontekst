@@ -36,7 +36,7 @@ function makeForemanOffline(){
   function snapshotOf(state){
     const {today,version,offline,me,items,ST}=state;
     const objs=state.objs.map(({id,addr,type,lat,lng,start,due,handed,alarm,tasks})=>({
-      id,addr,type,lat,lng,start,due,handed,alarm,tasks:tasks.map(({k,n,dur,after,status,delay,as,ae,cl})=>({k,n,dur,after,status,delay,as,ae,cl})),
+      id,addr,type,lat,lng,start,due,handed,alarm,tasks:tasks.map(({k,n,dur,after,status,phase,delay,as,ae,cl})=>({k,n,dur,after,status,phase,delay,as,ae,cl})),
     }));
     return {today,version,offline,me,items,ST:{central:{},obj:ST.obj,transit:{}},
       objs,tx:[],notes:[],cart:[],po:[],suppliers:{}};

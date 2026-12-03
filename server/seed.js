@@ -1,6 +1,7 @@
 'use strict';
 /* Первичное наполнение БД демо-данными (при первом запуске и по кнопке «Сбросить данные»). */
 const { pool } = require('./db');
+const { legacyStage } = require('./project-templates');
 const U = s => { const [y, m, d] = String(s).split('-').map(Number); return Date.UTC(y, m - 1, d); };
 const addDay = (today, n) => new Date(U(today) + n * 864e5).toISOString().slice(0, 10);
 
@@ -11,22 +12,28 @@ async function seedDatabase(st) {
     await c.query('SELECT pg_advisory_xact_lock(42)');
     const today = (await c.query("SELECT to_char(current_date,'YYYY-MM-DD') d")).rows[0].d;
     const D = n => (n == null ? null : addDay(today, n));
-    const users = Object.fromEntries((await c.query('SELECT id, full_name FROM users')).rows.map(r => [r.full_name, r.id]));
-    const sups = Object.fromEntries((await c.query('SELECT id, name FROM suppliers')).rows.map(r => [r.name, r.id]));
+    const users = {'Орлов Д.':1,'Лебедева Н.':2,'Громов П.':3,'Фомин К.':4,'Ершов А.':5,'Ковалёв С.':6,'Мельникова Т.':7};
+    const sups = {'СтройМаркет':1,'Тиккурила Центр':2,'ПаркетСити':3};
     await c.query('TRUNCATE clients, warehouse_inventory, purchase_orders, cart_items, notifications, files RESTART IDENTITY CASCADE');
-    await c.query('DELETE FROM items WHERE id >= 100');
+    await c.query('DELETE FROM items WHERE NOT catalogued AND NOT stocked');
     await c.query('TRUNCATE offline_receipts');
     await c.query("UPDATE app_meta SET value=gen_random_uuid()::text WHERE key='offline_epoch'");
     const ins = (sql, p) => c.query(sql, p);
 
-    const wk = new Map(); let wi = 100;
+    const wk = new Map();
     st.objs.forEach(o => o.est.forEach(l => {
       if (l.item) return;
       const k = l.name + '|' + l.unit;
-      if (!wk.has(k)) wk.set(k, { id: wi++, name: l.name, unit: l.unit, price: l.price, type: /^(Плитка|Ламинат)/.test(l.name) ? 'material' : 'work' });
+      if (!wk.has(k)) wk.set(k, { name: l.name, unit: l.unit, price: l.price, type: /^(Плитка|Ламинат)/.test(l.name) ? 'material' : 'work' });
     }));
-    for (const w of wk.values())
-      await ins('INSERT INTO items(id,name,unit,item_type,sale_price) VALUES($1,$2,$3,$4,$5)', [w.id, w.name, w.unit, w.type, w.price]);
+    for (const w of wk.values()) {
+      const {rows:[existing]}=await ins('SELECT id FROM items WHERE name=$1 AND unit=$2 AND item_type=$3 ORDER BY catalogued DESC,id LIMIT 1',[w.name,w.unit,w.type]);
+      if (existing) w.id=existing.id;
+      else {
+        const {rows:[created]}=await ins("INSERT INTO items(id,name,unit,item_type,sale_price) VALUES(nextval('catalog_item_seq'),$1,$2,$3,$4) RETURNING id",[w.name,w.unit,w.type,w.price]);
+        w.id=created.id;
+      }
+    }
 
     const taskId = (o, k) => o.id * 100 + o.tasks.findIndex(t => t.k === k) + 1;
     for (const o of st.objs) {
@@ -46,10 +53,12 @@ async function seedDatabase(st) {
           VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)`,
           [o.id * 1000 + l.id, estId, itemId, l.qty, l.price, l.qty * l.price, l.stage, l.name, l.f, !!l.auto, users[l.crew] || null]);
       }
-      for (const t of o.tasks)
-        await ins(`INSERT INTO tasks(id,property_id,name,assignee_id,planned_start,planned_end,actual_start,actual_end,status,stage_key,duration_days,delay_days)
-          VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)`,
-          [taskId(o, t.k), o.id, t.n, users[t.owner] || null, D(t.ps), D(t.pe), t.status !== 'wait' ? D(t.ps) : null, t.status === 'done' ? D(t.pe) : null, t.status, t.k, t.dur, t.delay]);
+      for (const t of o.tasks) {
+        const {phase,warranty,norms}=legacyStage(t.k);
+        await ins(`INSERT INTO tasks(id,property_id,name,assignee_id,planned_start,planned_end,actual_start,actual_end,status,stage_key,duration_days,delay_days,phase,warranty_years,material_norms)
+          VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15)`,
+          [taskId(o, t.k), o.id, t.n, users[t.owner] || null, D(t.ps), D(t.pe), t.status !== 'wait' ? D(t.ps) : null, t.status === 'done' ? D(t.pe) : null, t.status, t.k, t.dur, t.delay,phase,warranty,norms]);
+      }
       for (const t of o.tasks) {
         const id = taskId(o, t.k);
         for (const a of t.after) await ins('INSERT INTO task_dependencies(task_id,depends_on_id) VALUES($1,$2)', [id, taskId(o, a)]);

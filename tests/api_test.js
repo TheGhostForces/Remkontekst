@@ -78,7 +78,12 @@ const JPEG=Buffer.concat([Buffer.from([0xFF,0xD8,0xFF,0xE0]),Buffer.alloc(40,1)]
  r=await orl.op('cart.add',{item:1,qty:5});ok('cart',r.s===200);
  ok('foreman cannot send PO',(await gro.op('po.send',{})).s===403);
  const buy=new C();await buy.login('tikhonov');r=await buy.op('po.send',{});ok('buyer sends PO',r.s===200&&r.j.result.orders.length>=1,r.j);
+ ok('buyer can preview weekly procurement',(await buy.req('GET','/api/purchase-plan')).s===200);
+ ok('foreman cannot preview weekly procurement',(await gro.req('GET','/api/purchase-plan')).s===403);
  const pos=(await buy.st()).po;const newPo=pos.find(p=>p.status==='Отправлен');ok('PO created',!!newPo);
+ const orderPdf=await buy.req('GET','/api/purchase-orders/'+newPo.id+'/pdf');
+ ok('supplier order PDF download',orderPdf.s===200&&orderPdf.r.headers.get('content-type')?.startsWith('application/pdf'));
+ ok('client cannot download supplier order PDF',(await cl.req('GET','/api/purchase-orders/'+newPo.id+'/pdf')).s===403);
  const t0=(await buy.st()).ST.transit;ok('transit grew',Object.values(t0).some(v=>v>0));
  r=await buy.op('po.receive',{id:newPo.id});ok('receive PO',r.s===200);ok('receive twice rejected',(await buy.op('po.receive',{id:newPo.id})).s===400);
  // инвентаризация

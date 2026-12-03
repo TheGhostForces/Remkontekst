@@ -3,6 +3,7 @@
 const crypto = require('crypto');
 const { pool } = require('./db');
 const M = require('./model');
+const { purchasePlan, planSignature } = require('./purchasing');
 
 class Err extends Error { constructor(m, code) { super(m); this.code = code || 400; } }
 const fail = (m, c) => { throw new Err(m, c); };
@@ -298,11 +299,58 @@ const OPS = {
     await x.q('DELETE FROM cart_items');
     return { orders: ids };
   } },
+  'po.sendPlanned': { roles: ['director', 'manager', 'buyer'], fn: async (x, a) => {
+    const p = await getProp(x, a.property);
+    const lines = (await purchasePlan(x.q)).filter(line => line.property === p.id);
+    if (!lines.length) fail('Потребность уже покрыта или в ближайшие семь дней нет подходящих этапов', 409);
+    if (planSignature(lines) !== a.signature) fail('Потребность изменилась. Откройте расчёт заказа заново', 409);
+    const bySupplier = new Map();
+    for (const line of lines) {
+      if (!bySupplier.has(line.supplier)) bySupplier.set(line.supplier, []);
+      bySupplier.get(line.supplier).push(line);
+    }
+    const orders = [];
+    for (const [supplier, supplierLines] of bySupplier) {
+      const id = (await x.q("SELECT nextval('po_seq') n"))[0].n;
+      const total = supplierLines.reduce((sum, line) => sum + Math.round(line.quantity * line.price * 100), 0) / 100;
+      const due = supplierLines[0].due;
+      await x.q("INSERT INTO purchase_orders(id,supplier_id,author_id,status,total_amount,property_id,delivery_due) VALUES($1,$2,$3,'К отправке',$4,$5,$6)",
+        [id, supplier, x.user.uid, total, p.id, due]);
+      for (const line of supplierLines) {
+        await x.q('INSERT INTO purchase_order_lines(order_id,item_id,quantity,unit_price) VALUES($1,$2,$3,$4)',
+          [id, line.item, line.quantity, line.price]);
+      }
+      orders.push(+id);
+    }
+    await x.event(p.id, 'Сформированы заказы по потребности: ' + orders.join(', '));
+    return { orders };
+  } },
+  'po.cancelDraft': { roles: ['director', 'manager', 'buyer'], fn: async (x, a) => {
+    const po = (await x.q('SELECT id, property_id, status FROM purchase_orders WHERE id=$1', [+a.id]))[0];
+    if (!po) fail('Заявка не найдена', 404);
+    if (po.property_id !== null) await getProp(x, po.property_id);
+    if (po.status !== 'К отправке') fail('Отменить можно только черновой заказ', 409);
+    await x.q("UPDATE purchase_orders SET status='Отменён' WHERE id=$1", [po.id]);
+  } },
+  'po.markSent': { roles: ['director', 'manager', 'buyer'], fn: async (x, a) => {
+    const po = (await x.q('SELECT id, property_id, status FROM purchase_orders WHERE id=$1', [+a.id]))[0];
+    if (!po) fail('Заявка не найдена', 404);
+    if (po.property_id !== null) await getProp(x, po.property_id);
+    if (po.status !== 'К отправке') fail('Заказ уже отправлен или доставлен', 409);
+    for (const line of await x.q('SELECT item_id, quantity FROM purchase_order_lines WHERE order_id=$1', [po.id])) {
+      await upsertInv(x, line.item_id, 'transit', 0, +line.quantity);
+    }
+    await x.q("UPDATE purchase_orders SET status='Отправлен' WHERE id=$1", [po.id]);
+  } },
   'po.receive': { roles: ['director', 'manager', 'buyer'], fn: async (x, a) => {
     const po = (await x.q('SELECT * FROM purchase_orders WHERE id=$1', [+a.id]))[0];
-    if (!po) fail('Заявка не найдена', 404); if (po.status === 'Доставлен') fail('Заявка уже принята на склад');
+    if (!po) fail('Заявка не найдена', 404);
+    if (po.property_id !== null) await getProp(x, po.property_id);
+    if (po.status === 'Доставлен') fail('Заявка уже принята на склад');
+    if (po.status !== 'Отправлен') fail('Сначала отметьте заказ как отправленный', 409);
     for (const l of await x.q('SELECT item_id, quantity FROM purchase_order_lines WHERE order_id=$1', [po.id])) {
-      await upsertInv(x, l.item_id, 'central', 0, +l.quantity); await upsertInv(x, l.item_id, 'transit', 0, -l.quantity);
+      await upsertInv(x, l.item_id, po.property_id === null ? 'central' : 'object', po.property_id ?? 0, +l.quantity);
+      await upsertInv(x, l.item_id, 'transit', 0, -l.quantity);
     }
     await x.q("UPDATE purchase_orders SET status='Доставлен' WHERE id=$1", [po.id]);
   } },

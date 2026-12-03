@@ -6,6 +6,8 @@ const { pool } = require('./db');
 const auth = require('./auth');
 const { loadState } = require('./state');
 const { apply, Err } = require('./ops');
+const { purchasePlan, planSignature, loadPurchaseOrder } = require('./purchasing');
+const { createOrderPdf } = require('./purchase-pdf');
 const { seedDatabase } = require('./seed');
 const files = require('./files');
 
@@ -76,6 +78,31 @@ app.post('/api/client-login', express.json(), wrap(async (req, res) => {
   res.json({ ok: true, role: 'client' });
 }));
 app.post('/api/logout', (req, res) => { auth.setCookie(res, ''); res.json({ ok: true }); });
+
+const purchasingRoles = ['director', 'manager', 'buyer'];
+app.get('/api/purchase-plan', auth.authenticate, wrap(async (req, res) => {
+  const { role, uid } = req.user;
+  if (!purchasingRoles.includes(role)) throw new Err('Недостаточно прав для этого действия', 403);
+  const props = await q('SELECT id, address FROM properties WHERE $1<>\'manager\' OR manager_id=$2 ORDER BY address', [role, uid]);
+  const lines = await purchasePlan(q);
+  res.json(props.flatMap(p => {
+    const orderLines = lines.filter(line => line.property === p.id);
+    return orderLines.length ? [{ property: p.id, address: p.address, lines: orderLines, signature: planSignature(orderLines) }] : [];
+  }));
+}));
+
+app.get(['/api/purchase-orders/:id', '/api/purchase-orders/:id/pdf'], auth.authenticate, wrap(async (req, res) => {
+  if (![...purchasingRoles, 'accountant'].includes(req.user.role)) throw new Err('Недостаточно прав для этого действия', 403);
+  const id = Number(req.params.id);
+  if (!Number.isInteger(id) || id < 1 || id > 2147483647) throw new Err('Заказ не найден', 404);
+  const order = await loadPurchaseOrder(q, id, req.user);
+  if (!order) throw new Err('Заказ не найден', 404);
+  if (req.path.endsWith('/pdf')) {
+    const pdf = await createOrderPdf(order);
+    return res.type('application/pdf').attachment('order-' + id + '.pdf').send(pdf);
+  }
+  res.json(order);
+}));
 
 app.get('/api/state', auth.authenticate, wrap(async (req, res) => res.json(await loadState(scope(req.user)))));
 app.get('/api/version', auth.authenticate, wrap(async (_, res) => res.json({ version: ((await q("SELECT value FROM app_meta WHERE key='version'"))[0] || {}).value || '0' })));

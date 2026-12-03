@@ -465,10 +465,16 @@ const totalOf=id=>(ST.central[id]||0)+onObj(id);
 const cartMap=()=>{const c={};DB.cart.forEach(x=>c[x.id]=(c[x.id]||0)+x.qty);return c};
 function orderLines(){const cart=cartMap();const res={};
   ITEMS.forEach(i=>{const t=totalOf(i.id);let q=0;if(t<i.min)q=Math.ceil(i.min*2-t-(ST.transit[i.id]||0));if(cart[i.id])q=Math.max(q,0)+cart[i.id];if(q>0)res[i.id]=q});return res}
+function showPurchasePlan(plans){
+  modal(`<h2>Потребность на семь дней</h2>${plans.length?plans.map(p=>`<div style="margin:14px 0"><h3>${esc(p.address)}</h3>
+    <div style="overflow:auto"><table class="tbl"><thead><tr><th>Материал</th><th>Поставщик</th><th>К дате</th><th>К заказу</th></tr></thead>
+    <tbody>${p.lines.map(l=>`<tr><td>${esc(l.name)}</td><td>${esc(l.supplierName)}</td><td>${esc(l.due)}</td><td>${l.quantity.toLocaleString('ru-RU')} ${esc(l.unit)}</td></tr>`).join('')}</tbody></table></div>
+    <button class="btn pri" data-a="sendPlanned" data-id="${p.property}" data-signature="${p.signature}" style="margin-top:8px">Сформировать заказы по объекту</button></div>`).join(''):'<p>Запасов и заказов в пути достаточно для запланированных этапов.</p>'}
+    <div class="acts">${closeBtn}</div>`);
+}
 function vStock(){
-  const ol=orderLines();
   return`<div class="card"><div class="hd" style="flex-wrap:wrap"><h2>Остатки материалов</h2><span class="sp"></span><span class="muted sm">жёлтый — ниже минимума, красный — нет в наличии</span>
-    ${canBuy()?`<button class="btn pri" data-a="compose">${ic('send')}Сформировать заказ</button>`:''}</div>
+    ${canBuy()?`<button class="btn" data-a="compose">Ручные заявки и минимум</button><button class="btn pri" data-a="purchasePlan">${ic('send')}Потребность на семь дней</button>`:''}</div>
     <div style="overflow:auto"><table class="tbl"><thead><tr><th>Материал</th><th>Артикул</th><th class="num">Центр. склад</th><th>На объектах</th><th class="num">В пути</th><th class="num">Минимум</th></tr></thead><tbody>
     ${ITEMS.map(i=>{const t=totalOf(i.id);const cls=t===0?'r':t<i.min?'y':'';
       return`<tr class="${cls}"><td><b>${i.n}</b><div class="muted sm">${i.sup}</div></td><td class="muted">${i.sku}</td><td class="num">${num(ST.central[i.id]||0)} ${i.unit}</td>
@@ -476,7 +482,7 @@ function vStock(){
       <td class="num">${ST.transit[i.id]?num(ST.transit[i.id]):'—'}</td><td class="num">${i.min}</td></tr>`}).join('')}</tbody></table></div></div>
   <div class="grid g2" style="margin-top:16px">
     <div class="card"><h2>Корзина заявки с объектов</h2>${DB.cart.length?`<table class="tbl"><tbody>${DB.cart.map(c=>{const it=ITEMS.find(i=>i.id===c.id);return`<tr><td>${it.n}</td><td class="num b">${c.qty} ${it.unit}</td><td class="muted sm">${c.who}</td></tr>`}).join('')}</tbody></table>`:'<div class="empty">Пусто. Прораб добавляет позиции голосом в «Прораб+».</div>'}</div>
-    <div class="card"><h2>Заявки поставщикам</h2><table class="tbl"><tbody>${DB.po.map(p=>`<tr><td>№${p.id}</td><td>${p.sup}</td><td class="muted sm">${p.author}</td><td><span class="tag">${p.status}</span></td><td class="num b">${rub(p.sum)}</td><td>${p.status!=='Доставлен'&&canBuy()?`<button class="btn sm" data-a="receive" data-id="${p.id}">Принять</button>`:''}</td></tr>`).join('')}</tbody></table></div></div>
+    <div class="card"><h2>Заявки поставщикам</h2><div style="overflow:auto"><table class="tbl"><tbody>${DB.po.map(p=>`<tr><td>№${p.id}<div class="sm muted">${esc(p.created||'')}</div></td><td>${esc(p.sup)}${p.address?`<div class="sm muted">${esc(p.address)}<br>Поставка к ${esc(p.due)}</div>`:''}</td><td><span class="tag">${esc(p.status)}</span></td><td class="num b">${rub(p.sum)}</td><td><a class="btn sm" href="/api/purchase-orders/${p.id}/pdf" download>PDF</a> <button class="btn sm" data-a="orderEmail" data-id="${p.id}">Шаблон письма</button> ${p.status==='К отправке'&&canBuy()?`<button class="btn sm" data-a="markPoSent" data-id="${p.id}">Отметить отправленным</button> <button class="btn sm" data-a="cancelPoDraft" data-id="${p.id}">Отменить черновик</button>`:''} ${p.status==='Отправлен'&&canBuy()?`<button class="btn sm" data-a="receive" data-id="${p.id}">Принять</button>`:''}</td></tr>`).join('')}</tbody></table></div></div></div>
   <div class="card" style="margin-top:16px"><h2>Последние движения</h2>${DB.tx.length?`<table class="tbl"><tbody>${DB.tx.slice(0,8).map(t=>`<tr><td class="muted">${t.h}</td><td>${ITEMS.find(i=>i.id===t.item).n}</td><td class="num b">${num(t.qty)}</td><td class="muted sm">${esc(short(OBJ(t.obj)))} · ${esc(t.task)}</td><td class="muted sm">${esc(t.who)}</td></tr>`).join('')}</tbody></table>`:'<div class="empty">Движений пока нет. Они появятся автоматически, когда прораб закроет этап.</div>'}</div>`}
 
 /* --- Форма 6: клиентский портал --- */
@@ -702,11 +708,33 @@ async function act(a,d){
     try{await upload(await shrink(f),{property:o.id,kind:'photo',room,phase:ph,attach:1});await load();modal('');toast('Фото загружено')}catch(e){toast(e.message,1);return}break}
   case'upDoc':{const f=await pickFile('application/pdf,image/jpeg,image/png,image/webp',false);if(!f)return;toast('Загружаем…');
     try{await upload(f.type.startsWith('image/')?await shrink(f,2400):f,{property:o.id,kind:'document',title:f.name});await load();toast('Документ загружен')}catch(e){toast(e.message,1);return}break}
+  case'purchasePlan':{
+    const preview=await api('/api/purchase-plan');
+    if(!preview.r.ok){toast(preview.j.error,1);return}
+    showPurchasePlan(preview.j);return}
+  case'sendPlanned':{
+    r=await op('po.sendPlanned',{property:+d.id,signature:d.signature});
+    if(!r)return;
+    modal('');toast('Сформировано заказов: '+r.orders.length);break}
+  case'orderEmail':{
+    const response=await api('/api/purchase-orders/'+d.id);
+    if(!response.r.ok){toast(response.j.error,1);return}
+    const order=response.j;
+    const subject='Заказ №'+order.id+' · РемКонтекст';
+    const lines=order.lines.map(l=>'- '+l.name+' ('+(l.sku||'без артикула')+') — '+Number(l.quantity).toLocaleString('ru-RU')+' '+l.unit);
+    const body=['Здравствуйте!','Просим подтвердить наличие и срок поставки по заказу №'+order.id+'.',
+      order.delivery_due?'Желаемая дата поставки: '+order.delivery_due:'',order.address?'Адрес объекта: '+order.address:'',
+      '',...lines,'','Пожалуйста, подтвердите итоговую сумму и условия доставки.'].filter((line,index)=>line||index>3).join('\n');
+    const recipient=/^[^\s?&#,;]+@[^\s?&#,;]+$/.test(order.email||'')?encodeURIComponent(order.email).replace('%40','@'):'';
+    const link='mailto:'+recipient+'?subject='+encodeURIComponent(subject)+'&body='+encodeURIComponent(body);
+    modal(`<h2>${esc(subject)}</h2><p class="sm muted">${recipient?'Перед отправкой приложите PDF заказа.':'Добавьте адрес поставщика и приложите PDF заказа.'}</p><textarea class="inp" rows="10" style="width:100%" readonly>${esc(body)}</textarea><div class="acts">${closeBtn}<a class="btn pri" href="${esc(link)}">Открыть черновик письма</a></div>`);return}
   case'compose':{const ol=orderLines();const ids=Object.keys(ol);if(!ids.length){toast('Все материалы в норме — заказывать нечего');return}
     const by={};ids.forEach(id=>{const i=ITEMS.find(x=>x.id==id);(by[i.sup]=by[i.sup]||[]).push([i,ol[id]])});
     modal(`<h2>Заказ поставщикам</h2>${Object.entries(by).map(([s,Ls])=>`<div class="hd" style="margin-top:10px"><b>${s}</b><span class="sp"></span><span class="muted sm">${SUPP[s]||''}</span></div><table class="tbl"><tbody>${Ls.map(([i,q])=>`<tr><td>${i.n}</td><td class="num">${q} ${i.unit}</td><td class="num b">${rub(q*i.price)}</td></tr>`).join('')}</tbody></table>`).join('')}<div class="acts">${closeBtn}<button class="btn pri" data-a="sendPO">${ic('send')}Отправить заказы</button></div>`);return}
   case'sendPO':r=await op('po.send',{});if(!r)return;modal('');toast('Заказов отправлено: '+r.orders.length);break;
-  case'receive':if(!await op('po.receive',{id:+d.id}))return;toast('Заказ принят на склад');break;
+  case'cancelPoDraft':if(!confirm('Отменить черновик заказа и вернуть потребность в расчёт?'))return;if(!await op('po.cancelDraft',{id:+d.id}))return;toast('Черновик отменён');break;
+  case'markPoSent':if(!await op('po.markSent',{id:+d.id}))return;toast('Заказ отмечен как отправленный');break;
+  case'receive':if(!await op('po.receive',{id:+d.id}))return;toast('Заказ принят');break;
   case'approve':if(!await op('cr.approve',{opt:+d.i}))return;toast('Утверждено. Смета обновлена');break;
   case'proposeCR':if(!await op('cr.propose',{property:o.id}))return;toast('Согласование отправлено клиенту');break;
   case'sign':r=await op('act.requestCode',{});if(!r)return;modal(`<h2>Подписание акта</h2><p class="muted">Код отправлен по СМС на ${esc(r.sentTo)}.</p>${r.demoCode?`<div class="banner warn" style="margin:0 0 12px"><span class="sm">Демо-режим: СМС-шлюз не подключён. Код: <b>${r.demoCode}</b></span></div>`:''}<div class="fld"><label>Код из СМС</label><input class="inp" id="code" maxlength="4" inputmode="numeric"></div><div class="acts">${closeBtn}<button class="btn pri" data-a="signOk">Подписать</button></div>`);return;

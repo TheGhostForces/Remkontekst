@@ -84,7 +84,10 @@ async function loadState(scope) {
     isClient ? [] : q(`SELECT t.*, u.full_name who FROM transactions t LEFT JOIN users u ON u.id=t.author_id WHERE t.property_id=ANY($1) ORDER BY t.id DESC LIMIT 300`, [ids]),
     isClient ? [] : q('SELECT * FROM notifications WHERE property_id=ANY($1) OR ($2 AND property_id IS NULL) ORDER BY id DESC LIMIT 100', [ids, office]),
     isClient ? [] : q(`SELECT c.* FROM cart_items c WHERE ${office ? 'TRUE' : 'c.author=$1'} ORDER BY c.id`, office ? [] : [scope.name]),
-    poRoles ? q(`SELECT o.*, s.name sup, u.full_name author FROM purchase_orders o JOIN suppliers s ON s.id=o.supplier_id LEFT JOIN users u ON u.id=o.author_id ORDER BY o.id DESC`) : [],
+    poRoles ? q(`SELECT o.*, o.created_on::text created, o.delivery_due::text due, s.name sup, u.full_name author, p.address
+      FROM purchase_orders o JOIN suppliers s ON s.id=o.supplier_id LEFT JOIN users u ON u.id=o.author_id
+      LEFT JOIN properties p ON p.id=o.property_id
+      WHERE $1<>'manager' OR o.property_id IS NULL OR p.manager_id=$2 ORDER BY o.id DESC`, [scope.role, scope.uid]) : [],
     isClient ? [] : q("SELECT * FROM warehouse_inventory WHERE (location_type='object' AND location_id=ANY($1)) OR ($2 AND location_type IN ('central','transit')) ORDER BY id", [ids, office]),
     q("SELECT i.*, s.name sup FROM items i LEFT JOIN suppliers s ON s.id=i.supplier_id WHERE i.id<100 ORDER BY i.id"),
     q('SELECT name, phone FROM suppliers ORDER BY id'),
@@ -150,7 +153,8 @@ async function loadState(scope) {
     tx: tx.map(t => ({ h: t.op_time, item: t.item_id, qty: +t.quantity, obj: t.property_id, task: t.task_name, who: t.who })),
     notes: notes.map(n => ({ txt: n.message, kind: n.kind, h: n.op_time, objId: n.property_id })),
     cart: cart.map(c => ({ id: c.item_id, qty: +c.quantity, who: c.author })),
-    po: pos.map(o => ({ id: o.id, sup: o.sup, author: o.author, status: o.status, sum: +o.total_amount })),
+    po: pos.map(o => ({ id: o.id, sup: o.sup, author: o.author, status: o.status, sum: +o.total_amount,
+      address: o.address, created: o.created, due: o.due })),
   };
 }
 module.exports = { loadState };

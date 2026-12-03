@@ -269,6 +269,12 @@ CREATE INDEX IF NOT EXISTS ix_shifts_user ON shifts(user_id, started_at);
 ALTER TABLE shifts ADD COLUMN IF NOT EXISTS hourly_rate_at_start numeric(10,2);
 ALTER TABLE transactions ADD COLUMN IF NOT EXISTS unit_cost_at_writeoff numeric(12,2);
 
+ALTER TABLE suppliers ADD COLUMN IF NOT EXISTS email text;
+ALTER TABLE purchase_orders ADD COLUMN IF NOT EXISTS property_id int REFERENCES properties(id) ON DELETE SET NULL;
+ALTER TABLE purchase_orders ADD COLUMN IF NOT EXISTS created_on date;
+ALTER TABLE purchase_orders ALTER COLUMN created_on SET DEFAULT current_date;
+ALTER TABLE purchase_orders ADD COLUMN IF NOT EXISTS delivery_due date;
+
 CREATE TABLE IF NOT EXISTS purchase_order_lines (
   id serial PRIMARY KEY, order_id int NOT NULL REFERENCES purchase_orders(id) ON DELETE CASCADE,
   item_id int NOT NULL REFERENCES items(id), quantity numeric(12,2) NOT NULL, unit_price numeric(12,2) NOT NULL

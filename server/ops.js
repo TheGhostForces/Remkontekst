@@ -3,6 +3,8 @@
 const crypto = require('crypto');
 const { pool } = require('./db');
 const { storeChecklistPhoto } = require('./files');
+const { currentPackage, issueDocuments, signDocument } = require('./handover');
+const { demoMode, phoneForSms, codeDigest, matchesCode } = require('./sms');
 const M = require('./model');
 const { purchasePlan, planSignature } = require('./purchasing');
 
@@ -12,8 +14,6 @@ const U = s => { const [y, m, d] = String(s).split('-').map(Number); return Date
 const addDay = (today, n) => new Date(U(today) + n * 864e5).toISOString().slice(0, 10);
 const shortAddr = a => a.split(', ').slice(0, 2).join(' ').replace('ул. ', '').replace('пр. ', '');
 const num = v => { const n = Number(v); if (!Number.isFinite(n)) fail('Некорректное число'); return n; };
-const DEMO_SMS = process.env.DEMO_SMS !== '0';
-const signCodes = new Map();
 
 const STAFF = ['director', 'manager'], FIELD = ['director', 'manager', 'foreman'], EST = ['director', 'manager', 'estimator'];
 
@@ -48,6 +48,24 @@ async function recalc(x, pid) {
   for (const t of ts) await x.q('UPDATE tasks SET planned_start=$1, planned_end=$2 WHERE id=$3', [x.D(m[t.k].s), x.D(m[t.k].e), t.id]);
   await x.q('UPDATE properties SET status=$1 WHERE id=$2', [M.stat(p, ts), pid]);
 }
+async function handOver(x, property, legacyDate) {
+  const active = await currentPackage(x.q, property.id);
+  if (active) return {number:active.id};
+  const tasks = await tasksOf(x, property.id);
+  if (!tasks.length || tasks.some(t => t.status !== 'done')) fail('Сдать объект можно, когда закрыты все этапы');
+  const date = property.handed ? String(legacyDate || '') : x.today;
+  if (!/^[1-9]\d{3}-\d{2}-\d{2}$/.test(date) || date > x.today) fail('Укажите фактическую дату сдачи объекта');
+  const parsed = new Date(date);
+  if (!Number.isFinite(parsed.valueOf()) || parsed.toISOString().slice(0, 10) !== date) fail('Проверьте дату сдачи объекта');
+  const result = await issueDocuments(x, property, date);
+  if (!result) fail('Для выпуска документов нужна действующая смета с позициями');
+  await x.q("UPDATE properties SET handed=true, funnel_stage='Сдан', act_signed=$2 WHERE id=$1", [property.id, property.handed && property.act_signed]);
+  await recalc(x, property.id);
+  await x.event(property.id, `Сформированы документы по сдаче объекта №${result.number}`);
+  if (!property.handed) await x.notify(property.id, 'info', 'Объект сдан: ' + shortAddr(property.address));
+  return result;
+}
+
 async function syncTotals(x, pid) {
   const est = (await x.q("SELECT id FROM estimates WHERE property_id=$1 AND status='active'", [pid]))[0];
   const total = +(await x.q('SELECT COALESCE(sum(line_total),0) s FROM estimate_lines WHERE estimate_id=$1', [est.id]))[0].s;
@@ -151,19 +169,16 @@ const OPS = {
   'property.setFunnel': { roles: STAFF, fn: async (x, a) => {
     const p = await getProp(x, a.property);
     if (!['Лид', 'Договор', 'В работе', 'Пауза', 'Сдан'].includes(a.stage)) fail('Неизвестная стадия');
-    if (a.stage === 'Сдан') {
-      const ts = await tasksOf(x, p.id);
-      if (!ts.every(t => t.status === 'done')) fail('Нельзя перенести в «Сдан»: не все этапы закрыты');
+    if (a.stage === 'Сдан') return handOver(x, p, a.date);
+    if (p.handed) {
+      await x.q('UPDATE handover_packages SET superseded_at=now() WHERE property_id=$1 AND superseded_at IS NULL', [p.id]);
+      await x.q('UPDATE properties SET handed=false, act_signed=false WHERE id=$1', [p.id]);
     }
-    await x.q('UPDATE properties SET funnel_stage=$1, handed=$2 WHERE id=$3', [a.stage, a.stage === 'Сдан' ? true : (p.funnel_stage === 'Сдан' ? false : p.handed), p.id]);
+    await x.q('UPDATE properties SET funnel_stage=$1 WHERE id=$2', [a.stage, p.id]);
     await recalc(x, p.id); await x.event(p.id, 'Статус воронки: ' + a.stage);
   } },
   'property.handover': { roles: STAFF, fn: async (x, a) => {
-    const p = await getProp(x, a.property);
-    if (!(await tasksOf(x, p.id)).every(t => t.status === 'done')) fail('Сдать объект можно, когда закрыты все этапы');
-    await x.q("UPDATE properties SET handed=true, funnel_stage='Сдан', act_signed=false WHERE id=$1", [p.id]);
-    await recalc(x, p.id); await x.event(p.id, 'Объект сдан, сформирован гарантийный паспорт');
-    await x.notify(p.id, 'info', 'Объект сдан: ' + shortAddr(p.address));
+    return handOver(x, await getProp(x, a.property), a.date);
   } },
 
   'estimate.line.update': { roles: EST, fn: async (x, a) => {
@@ -430,23 +445,45 @@ const OPS = {
     await x.event(p.id, 'Утверждена замена: ' + opt.n);
     await x.notify(p.id, 'info', `Клиент утвердил «${opt.n}» · ${shortAddr(p.address)}`);
   } },
-  'act.requestCode': { roles: ['client'], fn: async (x) => {
+  'act.requestCode': { roles: ['client'], fn: async (x, a) => {
     const p = await getProp(x, x.user.pid);
-    if (p.act_signed) fail('Акт уже подписан');
+    const pack = await currentPackage(x.q, p.id);
+    if (!p.handed || !pack?.draft_file_id || p.act_signed) fail('Нет выпущенного акта, ожидающего подписи', 409);
+    if (+a.draftFileId !== pack.draft_file_id) fail('Версия акта изменилась. Откройте актуальный документ', 409);
+    if (!demoMode && !process.env.SMS_RU_API_ID) fail('СМС-подпись пока не настроена', 503);
+    const phone = phoneForSms(p.client_phone);
+    if (!phone) fail('Уточните номер телефона у менеджера');
+    const [existing] = await x.q("SELECT requested_at > now()-interval '1 minute' cooling FROM act_sms_challenges WHERE package_id=$1", [pack.id]);
+    if (existing?.cooling) fail('Повторный код можно запросить через минуту после предыдущего запроса', 429);
     const code = String(crypto.randomInt(1000, 10000));
-    signCodes.set(p.id, { code, exp: Date.now() + 5 * 60e3, tries: 0 });
-    const digits = p.client_phone.replace(/\D/g, '');
-    return { sentTo: '+7 *** *** ' + digits.slice(-4), demoCode: DEMO_SMS ? code : undefined };
+    const nonce = crypto.randomUUID();
+    const mode = demoMode ? 'demo' : 'sms';
+    await x.q(`INSERT INTO act_sms_challenges(package_id,nonce,code_digest,expires_at,mode)
+      VALUES($1,$2,$3,now()+interval '5 minutes',$4)
+      ON CONFLICT (package_id) DO UPDATE SET nonce=excluded.nonce,code_digest=excluded.code_digest,
+      requested_at=now(),expires_at=excluded.expires_at,attempts=0,sent_at=NULL,provider_message_id=NULL,mode=excluded.mode`,
+      [pack.id, nonce, codeDigest(nonce, pack.draft_hash, phone, code), mode]);
+    return {nonce, phone, code, number:pack.id, mode};
   } },
   'act.sign': { roles: ['client'], fn: async (x, a) => {
-    const p = await getProp(x, x.user.pid); const s = signCodes.get(p.id);
-    if (!s || s.exp < Date.now()) fail('Код устарел. Запросите новый');
-    if (++s.tries > 5) { signCodes.delete(p.id); fail('Слишком много попыток. Запросите новый код'); }
-    if (String(a.code) !== s.code) fail('Неверный код');
-    signCodes.delete(p.id);
-    await x.q('UPDATE properties SET act_signed=true WHERE id=$1', [p.id]);
-    await x.event(p.id, 'Акт выполненных работ подписан по СМС-коду');
+    const p = await getProp(x, x.user.pid);
+    const pack = await currentPackage(x.q, p.id);
+    if (!p.handed || !pack?.draft_file_id || p.act_signed) fail('Нет выпущенного акта, ожидающего подписи', 409);
+    if (+a.draftFileId !== pack.draft_file_id) fail('Версия акта изменилась. Откройте актуальный документ', 409);
+    const [challenge] = await x.q('SELECT *, expires_at <= now() expired FROM act_sms_challenges WHERE package_id=$1', [pack.id]);
+    if (!challenge?.sent_at || challenge.expired || (challenge.mode === 'demo' && !demoMode)) fail('Запросите новый код');
+    if (challenge.attempts >= 5) fail('Слишком много попыток. Запросите новый код', 429);
+    const phone = phoneForSms(p.client_phone);
+    if (!matchesCode(challenge, pack.draft_hash, phone, a.code)) {
+      // Ошибочная попытка должна сохраниться, даже если API вернёт ошибку.
+      await x.q('UPDATE act_sms_challenges SET attempts=attempts+1 WHERE package_id=$1', [pack.id]);
+      return {signError:'Неверный код'};
+    }
+    const result = await signDocument(x, pack, {mode:challenge.mode, phoneTail:phone.slice(-4), messageId:challenge.provider_message_id});
+    await x.event(p.id, challenge.mode === 'demo' ? 'Акт подтверждён в демо-режиме' : 'Акт подтверждён заказчиком по СМС-коду');
+    return result;
   } },
+
   'claim.create': { roles: ['client', 'director', 'manager'], fn: async (x, a) => {
     const p = await getProp(x, x.user.role === 'client' ? x.user.pid : a.property);
     const text = String(a.text || '').trim(); if (text.length < 3 || text.length > 1000) fail('Опишите проблему (до 1000 символов)');

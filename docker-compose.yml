@@ -28,7 +28,11 @@ services:
       SESSION_SECRET: ${SESSION_SECRET:-dev-only-change-me-to-a-long-random-string}
       DEMO_PASSWORD: ${DEMO_PASSWORD:-remkontekst}   # пароль всех демо-сотрудников
       DEMO_HINTS: ${DEMO_HINTS:-1}                   # 1 — на экране входа показаны демо-доступы; 0 — скрыть
-      DEMO_SMS: ${DEMO_SMS:-1}                       # 1 — код подписи акта показывается на экране (СМС-шлюза нет)
+      DEMO_SMS: ${DEMO_SMS:-1}                       # 1 — код показан на экране, СМС не отправляется
+      SMS_RU_API_ID: ${SMS_RU_API_ID:-}
+      SMS_RU_FROM: ${SMS_RU_FROM:-}
+      DOCUMENT_COMPANY_NAME: ${DOCUMENT_COMPANY_NAME:-РемКонтекст}
+      WARRANTY_PHONE: ${WARRANTY_PHONE:-}
     volumes:
       - uploads:/data/uploads
     ports:

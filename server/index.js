@@ -8,6 +8,7 @@ const { loadState } = require('./state');
 const { apply, Err } = require('./ops');
 const { purchasePlan, planSignature, loadPurchaseOrder } = require('./purchasing');
 const { createOrderPdf } = require('./purchase-pdf');
+const { sendSms } = require('./sms');
 const { seedDatabase } = require('./seed');
 const files = require('./files');
 
@@ -108,7 +109,22 @@ app.get('/api/state', auth.authenticate, wrap(async (req, res) => res.set('Cache
 app.get('/api/version', auth.authenticate, wrap(async (_, res) => res.json({ version: ((await q("SELECT value FROM app_meta WHERE key='version'"))[0] || {}).value || '0' })));
 app.post('/api/op', auth.authenticate, express.json({ limit: '1mb' }), wrap(async (req, res) => {
   const { op, args, offline } = req.body || {};
-  const result = await apply(req.user, req.ip2, String(op || ''), args, offline);
+  const name = String(op || '');
+  let result = await apply(req.user, req.ip2, name, args, offline);
+  if (name === 'act.requestCode') {
+    const {nonce, phone, code, number, mode} = result;
+    let messageId = null;
+    if (mode === 'sms') {
+      try { messageId = await sendSms(phone, `РемКонтекст. Код для подтверждения акта №${number}: ${code}. Действует 5 минут.`); }
+      catch { throw new Err('СМС-шлюз не принял сообщение. Попробуйте позже', 502); }
+    }
+    const [sent] = await q(`UPDATE act_sms_challenges c SET sent_at=now(),provider_message_id=$2
+      FROM handover_packages h WHERE c.nonce=$1 AND c.package_id=h.id AND h.superseded_at IS NULL
+      AND c.expires_at>now() RETURNING c.package_id`, [nonce, messageId]);
+    if (!sent) throw new Err('Версия акта изменилась. Откройте актуальный документ', 409);
+    result = {sentTo:'•••• ' + phone.slice(-4), ...(mode === 'demo' ? {demoCode:code} : {})};
+  }
+  if (name === 'act.sign' && result?.signError) throw new Err(result.signError);
   res.json({ result, state: await loadState(scope(req.user)) });
 }));
 app.post('/api/offline-checklist-photo', auth.authenticate, express.raw({ type: () => true, limit: '15mb' }), wrap(async (req, res) => {

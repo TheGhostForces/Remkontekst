@@ -22,6 +22,7 @@ async function access(user, pid) {
   if (user.role === 'client' && user.pid !== p.id) return null;
   return p;
 }
+const canReadHandover = role => ['director', 'manager', 'accountant', 'client'].includes(role);
 const UPLOAD_ROLES = { photo: ['director', 'manager', 'foreman'], document: ['director', 'manager', 'estimator'] };
 
 async function upload(req, res) {
@@ -49,23 +50,33 @@ async function upload(req, res) {
   }
   res.json({ id: f.id });
 }
+async function storeGeneratedDocument(x, property, title, buffer) {
+  return storeFile(x, property, 'document', title, ['application/pdf', '.pdf'], buffer);
+}
+
 async function storeChecklistPhoto(x, property, buffer) {
   const format = Buffer.isBuffer(buffer) ? sniff(buffer) : null;
   if (!format || format[0] === 'application/pdf') return null;
+  return storeFile(x, property, 'photo', null, format, buffer);
+}
+
+async function storeFile(x, property, kind, title, format, buffer) {
   const name = crypto.randomUUID() + format[1];
   const target = path.join(UP, name);
   x.rollbackFiles.push(() => fs.promises.unlink(target));
   await fs.promises.writeFile(target, buffer, { flag: 'wx' });
-  return (await x.q(`INSERT INTO files(property_id,kind,mime,size,storage_name,uploaded_by)
-    VALUES($1,'photo',$2,$3,$4,$5) RETURNING id`, [property, format[0], buffer.length, name, x.user.name]))[0];
+  return (await x.q(`INSERT INTO files(property_id,kind,title,mime,size,storage_name,uploaded_by,generated_document)
+    VALUES($1,$2,$3,$4,$5,$6,$7,$2='document') RETURNING id`, [property, kind, title, format[0], buffer.length, name, x.user.name]))[0];
 }
 
 async function download(req, res) {
   const f = (await pool.query('SELECT * FROM files WHERE id=$1', [+req.params.id])).rows[0];
-  if (!f || !(await access(req.user, f.property_id))) return res.status(404).json({ error: 'Файл не найден' });
+  if (!f || (f.generated_document && !canReadHandover(req.user.role)) || !(await access(req.user, f.property_id))) {
+    return res.status(404).json({ error: 'Файл не найден' });
+  }
   res.setHeader('Content-Type', f.mime);
   res.setHeader('X-Content-Type-Options', 'nosniff');
-  res.setHeader('Cache-Control', 'private, max-age=86400');
+  res.setHeader('Cache-Control', f.generated_document ? 'no-store' : 'private, max-age=86400');
   res.setHeader('Content-Disposition', `inline; filename*=UTF-8''${encodeURIComponent(f.title || 'file' + path.extname(f.storage_name))}`);
   fs.createReadStream(path.join(UP, f.storage_name)).on('error', () => res.status(404).end()).pipe(res);
 }
@@ -74,4 +85,4 @@ const wipe = () => {
   fs.mkdirSync(UP, { recursive: true });
   for (const f of fs.readdirSync(UP)) fs.rmSync(path.join(UP, f), { recursive: true, force: true });
 };
-module.exports = { upload, download, wipe, storeChecklistPhoto };
+module.exports = { upload, download, wipe, storeChecklistPhoto, storeGeneratedDocument, canReadHandover };

@@ -405,7 +405,7 @@ function vPassport(){
       <dt>Площадь</dt><dd>${canEst()?`<input class="inp num" type="number" min="5" step="0.5" data-c="area" value="${o.area}" aria-label="Площадь, м²"> м² <span class="muted sm">— смета пересчитается</span>`:o.area+' м²'}</dd></dl>
       <div class="hd" style="margin-top:14px;flex-wrap:wrap"><a class="btn pri" href="tel:${o.phone.replace(/[^+\d]/g,'')}">${ic('phone')}Позвонить клиенту</a>
       <button class="btn" data-a="nav" data-s="estimate">Смета</button><button class="btn" data-a="nav" data-s="gantt">График</button><button class="btn" data-a="nav" data-s="stock">Склад</button>
-      ${o.handed?`<button class="btn" data-a="warranty">${ic('shield')}Гарантийный паспорт</button>`:(isStaff()?`<button class="btn ok" data-a="handover" ${allDone?'':'disabled title="Закройте все этапы"'}>Сдать объект</button>`:'')}</div></div>
+      ${isStaff()&&!o.handover?`<button class="btn ok" data-a="handover" ${allDone?'':'disabled title="Закройте все этапы"'}>${o.handed?'Выпустить документы':'Сдать объект'}</button>`:''}</div></div>
     <div class="card"><h2>Статус и сроки</h2><div class="hd" style="align-items:flex-end"><div class="big">${p}%</div><div class="muted" style="padding-bottom:6px">готовность</div></div>
       <div style="margin:14px 0">${ribbon(o)}</div>
       <dl class="kv"><dt>Плановая сдача</dt><dd style="${late?'color:var(--alarm);font-weight:650':''}">${fdl(end)}</dd><dt>По договору</dt><dd>${fdl(o.due)}</dd><dt>Просрочено задач</dt><dd>${overdue(o).length}</dd></dl></div>
@@ -420,7 +420,7 @@ function vPassport(){
   </div>
   <div class="grid g2" style="margin-top:16px">
     <div class="card"><div class="hd"><h2>Документы</h2><span class="sp"></span>${['director','manager','estimator'].includes(ROLE)?`<button class="btn sm" data-a="upDoc">${ic('plus',15)}Загрузить</button>`:''}</div>
-      <div class="docs">${o.docs.map(d=>`<a class="d" style="text-decoration:none;color:inherit" href="/api/files/${d.id}" target="_blank" rel="noopener">${ic('doc')}<span style="flex:1">${esc(d.title||'Документ')}</span><span class="muted sm">${d.d} · ${(d.size/1048576).toFixed(1)} МБ</span></a>`).join('')||'<div class="empty">Документов пока нет. Загрузите договор, план БТИ или дизайн-проект (PDF, JPEG, PNG).</div>'}${o.actSigned?`<div class="d">${ic('check')}<span style="flex:1">Акт выполненных работ подписан клиентом</span></div>`:''}</div></div>
+      <div class="docs">${o.docs.map(d=>`<a class="d" style="text-decoration:none;color:inherit" href="/api/files/${d.id}" target="_blank" rel="noopener">${ic('doc')}<span style="flex:1">${esc(d.title||'Документ')}</span><span class="muted sm">${d.d} · ${(d.size/1048576).toFixed(1)} МБ</span></a>`).join('')||(!o.handover?'<div class="empty">Документов пока нет. Загрузите договор, план БТИ или дизайн-проект (PDF, JPEG, PNG).</div>':'')}</div>${handoverLinks(o,false)}</div>
     <div class="card"><div class="hd"><h2>Лента событий</h2><span class="sp"></span><span class="tag">${ic('lock',12)} не редактируется</span></div>
       <div class="tl">${o.tl.slice(0,8).map(e=>`<div class="e"><span class="muted sm">${e.d===0?'сегодня':fd(e.d)} ${e.h}</span><span>${esc(e.txt)} <span class="muted sm">— ${esc(e.who)}</span></span><span class="muted sm">${e.ip}</span></div>`).join('')}</div></div>
   </div>`}
@@ -490,20 +490,30 @@ function vStock(){
   <div class="card" style="margin-top:16px"><h2>Последние движения</h2>${DB.tx.length?`<table class="tbl"><tbody>${DB.tx.slice(0,8).map(t=>`<tr><td class="muted">${t.h}</td><td>${ITEMS.find(i=>i.id===t.item).n}</td><td class="num b">${num(t.qty)}</td><td class="muted sm">${esc(short(OBJ(t.obj)))} · ${esc(t.task)}</td><td class="muted sm">${esc(t.who)}</td></tr>`).join('')}</tbody></table>`:'<div class="empty">Движений пока нет. Они появятся автоматически, когда прораб закроет этап.</div>'}</div>`}
 
 /* --- Форма 6: клиентский портал --- */
+function handoverLinks(o, canSign){
+  const h=o.handover;
+  if(!h)return o.actSigned&&['director','manager','accountant','client'].includes(ROLE)?'<div class="sm muted">Подпись акта отмечена в прежней версии системы.</div>':'';
+  const link=(id,label)=>`<a class="d" style="text-decoration:none;color:inherit" href="/api/files/${id}" target="_blank" rel="noopener">${ic('doc')}<span>${label}</span></a>`;
+  const act=h.signed?link(h.signed,h.mode==='demo'?'Акт (демо-подтверждение), PDF':'Подписанный акт, PDF')
+    :h.draft?link(h.draft,'Акт для ознакомления, PDF'):'<div class="sm muted">Подпись акта отмечена в прежней версии системы.</div>';
+  return `<div class="docs" style="margin:8px 0">${act}${h.warranty?link(h.warranty,'Гарантийный паспорт, PDF'):''}</div>
+    ${canSign&&h.draft&&!h.signed?`<button class="btn pri" data-a="sign" data-id="${h.draft}">Подписать акт по СМС</button>`:''}`;
+}
+
 function vPortal(){
   const o=O(),isC=ROLE==='client',client=isC||S.portal==='client',p=prog(o),m=sched(o),total=tot(o),paid=paidSum(o);
   const week=o.tasks.filter(t=>t.status!=='done'&&m[t.k].s<=7&&m[t.k].e>=0);
   const nextPay=o.pay.find(x=>!x.paid);
   const rooms=[...new Set(o.photos.map(x=>x.room))];
   return`<div class="portal"><div class="hd" style="${isC?'display:none':''}"><div class="seg2" style="background:var(--card);border:1px solid var(--line)"><button class="${!client?'on':''}" data-a="pv" data-v="office" style="color:var(--ink)">Вид офиса</button><button class="${client?'on':''}" data-a="pv" data-v="client" style="color:${client?'#14202A':'var(--ink)'}">Вид клиента</button></div><span class="sp"></span>${client?'':'<span class="muted sm">Так портал увидит клиент по ссылке с номером договора</span>'}</div>
-    <div class="pheader"><div class="sm" style="opacity:.75">Ремонт · договор ${o.contract}</div><h2 style="font-size:22px;margin:2px 0 14px">${esc(o.addr)}</h2><div class="hd" style="align-items:flex-end"><div class="big">${p}%</div><span style="opacity:.75;padding-bottom:6px">выполнено · сдача ${fd(Math.max(m._end,o.handed?o.due:0))}</span></div><div style="margin-top:14px">${ribbon(o)}</div></div>
+    <div class="pheader"><div class="sm" style="opacity:.75">Ремонт · договор ${o.contract}</div><h2 style="font-size:22px;margin:2px 0 14px">${esc(o.addr)}</h2><div class="hd" style="align-items:flex-end"><div class="big">${p}%</div><span style="opacity:.75;padding-bottom:6px">выполнено · сдача ${o.handover?esc(o.handover.date):fd(Math.max(m._end,o.handed?o.due:0))}</span></div><div style="margin-top:14px">${ribbon(o)}</div></div>
     ${o.cr&&o.cr.status==='pending'?`<div class="card"><h2>Нужно ваше решение</h2><p style="margin:0 0 10px">${esc(o.cr.text)}</p>
       ${o.cr.opts.map((x,i)=>`<div class="opt"><div class="sw" style="background:${x.color}"></div><div style="flex:1"><b>${esc(x.n)}</b><div class="muted sm">${x.diff===0?'Цена не меняется':(x.diff>0?'+':'')+rub(x.diff*o.cr.qty)+' к смете'}</div></div>${isC?`<button class="btn pri" data-a="approve" data-i="${i}">Утвердить</button>`:'<span class="tag">ждёт клиента</span>'}</div>`).join('<div style="height:8px"></div>')}
       <p class="muted sm" style="margin:10px 0 0">Нажатие «Утвердить» — юридически значимое действие: оно фиксируется в смете и ленте событий.</p></div>`:(client?'':`<div class="card hd"><div><h2>Согласования</h2><span class="muted sm">Нет вопросов, ожидающих клиента</span></div><span class="sp"></span><button class="btn" data-a="proposeCR">Предложить замену плитки</button></div>`)}
     <div class="grid g2"><div class="card"><h2>План на неделю</h2>${week.map(t=>`<div class="hd" style="padding:6px 0;border-bottom:1px solid var(--line)"><span>${t.n}</span><span class="sp"></span><span class="muted sm">${fd(Math.max(m[t.k].s,0))}–${fd(m[t.k].e)}</span></div>`).join('')||'<div class="muted">Работы на этой неделе не запланированы</div>'}</div>
     <div class="card"><h2>Финансы</h2><dl class="kv"><dt>Смета</dt><dd><b>${rub(total)}</b></dd><dt>Оплачено</dt><dd>${rub(paid)}</dd><dt>К оплате сейчас</dt><dd><b>${nextPay?rub(nextPay.pct/100*total):'—'}</b>${nextPay?` <span class="muted sm">${nextPay.label}, до ${fd(nextPay.due)}</span>`:''}</dd></dl></div></div>
     <div class="card"><h2>Фото по комнатам</h2>${rooms.map(r=>`<div class="hd" style="margin:8px 0 6px"><b>${esc(r)}</b></div><div class="photos">${o.photos.filter(x=>x.room===r).map(x=>`<div class="ph" style="--h:${x.h}">${x.file?`<a href="/api/files/${x.file}" target="_blank" rel="noopener"><img src="/api/files/${x.file}" alt="${esc(x.room)}" loading="lazy"></a>`:''}<em>${x.phase}</em><span>${fd(x.d)}</span></div>`).join('')}</div>`).join('')}</div>
-    <div class="grid g2"><div class="card"><h2>Документы</h2><div class="docs" style="margin-bottom:10px">${o.docs.map(d=>`<a class="d" style="text-decoration:none;color:inherit" href="/api/files/${d.id}" target="_blank" rel="noopener">${ic('doc')}<span style="flex:1">${esc(d.title||'Документ')}</span></a>`).join('')}</div>${o.actSigned?`<div class="d" style="display:flex;gap:8px;align-items:center">${ic('check')}Акт выполненных работ подписан</div>`:`<p class="muted sm" style="margin:0 0 10px">Акт выполненных работ готов к подписанию по СМС-коду.</p><button class="btn pri" data-a="sign" ${isC?'':'disabled'}>Подписать акт</button>`}</div>
+    <div class="grid g2"><div class="card"><h2>Документы</h2><div class="docs" style="margin-bottom:10px">${o.docs.map(d=>`<a class="d" style="text-decoration:none;color:inherit" href="/api/files/${d.id}" target="_blank" rel="noopener">${ic('doc')}<span style="flex:1">${esc(d.title||'Документ')}</span></a>`).join('')}</div>${handoverLinks(o,isC)||(!o.docs.length?'<p class="muted sm">Акт и гарантийный паспорт появятся после сдачи объекта.</p>':'')}</div>
     <div class="card"><h2>Проблема с работами?</h2>${o.handed?`<p class="muted sm" style="margin:0 0 10px">Гарантия: 2 года на отделку, 5 лет на инженерные сети.</p>`:''}<button class="btn dng" data-a="claim">${ic('alert')}Сообщить о проблеме</button></div></div>
     ${client?'':`<div class="card"><h2>Скрыто от клиента</h2><div class="sm muted">Себестоимость материалов, зарплаты рабочих и внутренние комментарии.</div><dl class="kv" style="margin-top:8px"><dt>Комментарий</dt><dd>${esc(o.notes||'')||'—'}</dd>${o.finance?`<dt>Учтённые прямые затраты</dt><dd>${o.finance.estimated?'≈ ':''}${rub(o.finance.cost)}</dd>`:''}</dl></div>`}</div>`}
 function vTimesheet(){
@@ -836,8 +846,14 @@ async function act(a,d){
     S.objId=r.id;S.screen='passport';modal(`<h2>Объект создан</h2><p>Для входа клиента в портал:</p><dl class="kv"><dt>Номер договора</dt><dd><b>${esc(r.contract)}</b></dd><dt>Код</dt><dd><b>${esc(r.code)}</b> (последние 4 цифры телефона)</dd></dl><div class="acts"><button class="btn pri" data-a="close">Понятно</button></div>`);break}
   case'pay':if(!await op('payment.pay',{property:o.id,no:+d.no}))return;toast('Оплата отмечена');break;
   case'saveVer':r=await op('estimate.saveVersion',{property:o.id});if(!r)return;toast('Версия '+r.saved+' сохранена');break;
-  case'handover':if(!await op('property.handover',{property:o.id}))return;render();act('warranty',{});return;
-  case'warranty':{const eng=['el','pl'];modal(`<h2>Гарантийный паспорт</h2><div class="muted sm">${esc(o.addr)} · договор ${o.contract} · сдан ${fdl(0)}</div><table class="tbl" style="margin-top:12px"><thead><tr><th>Работы</th><th>Исполнитель</th><th>Гарантия</th></tr></thead><tbody>${o.tasks.map(t=>`<tr><td>${t.n}</td><td>${esc(t.owner||'')}</td><td>${eng.includes(t.k)?'5 лет':'2 года'}</td></tr>`).join('')}</tbody></table><p class="sm muted">Сервисная служба: +7 495 000-00-00</p><div class="acts">${closeBtn}<button class="btn pri" onclick="window.print()">Печать / PDF</button></div>`);return}
+  case'handover':
+    if(o.handed){
+      modal(`<h2>Выпустить документы</h2><div class="fld"><label for="handover_date">Фактическая дата сдачи</label><input id="handover_date" class="inp" type="date"></div><div class="acts">${closeBtn}<button class="btn pri" data-a="issueHandover">Выпустить</button></div>`);return;
+    }
+    if(!await op('property.handover',{property:o.id}))return;
+    toast('Акт и гарантийный паспорт выпущены');break;
+  case'issueHandover':if(!await op('property.handover',{property:o.id,date:$('#handover_date').value}))return;
+    modal('');toast('Документы выпущены');break;
   case'cycle':{const t=TK(o,d.k);if(t.status==='done'){toast('Этап уже сдан');return}
     if(!await op(t.status==='wait'?'task.start':'task.complete',{property:o.id,k:d.k}))return;break}
   case'delay':if(!await op('task.delay',{property:o.id,k:d.k,n:+d.n}))return;break;
@@ -878,8 +894,13 @@ async function act(a,d){
   case'receive':if(!await op('po.receive',{id:+d.id}))return;toast('Заказ принят');break;
   case'approve':if(!await op('cr.approve',{opt:+d.i}))return;toast('Утверждено. Смета обновлена');break;
   case'proposeCR':if(!await op('cr.propose',{property:o.id}))return;toast('Согласование отправлено клиенту');break;
-  case'sign':r=await op('act.requestCode',{});if(!r)return;modal(`<h2>Подписание акта</h2><p class="muted">Код отправлен по СМС на ${esc(r.sentTo)}.</p>${r.demoCode?`<div class="banner warn" style="margin:0 0 12px"><span class="sm">Демо-режим: СМС-шлюз не подключён. Код: <b>${r.demoCode}</b></span></div>`:''}<div class="fld"><label>Код из СМС</label><input class="inp" id="code" maxlength="4" inputmode="numeric"></div><div class="acts">${closeBtn}<button class="btn pri" data-a="signOk">Подписать</button></div>`);return;
-  case'signOk':if(!await op('act.sign',{code:$('#code').value}))return;modal('');toast('Акт подписан');break;
+  case'sign':{
+    const draftFileId=+d.id;
+    r=await op('act.requestCode',{draftFileId});
+    if(!r)return;
+    const hint=r.demoCode?`Демо-код <b>${esc(r.demoCode)}</b>`:`СМС принято к отправке на номер ${esc(r.sentTo)}.`;
+    modal(`<h2>Подписание акта</h2><p class="muted">${hint}</p><p><a href="/api/files/${draftFileId}" target="_blank" rel="noopener">Открыть акт, PDF</a></p><div class="fld"><label for="code">Код подтверждения</label><input class="inp" id="code" maxlength="4" inputmode="numeric" autocomplete="one-time-code"></div><div class="acts">${closeBtn}<button class="btn pri" data-a="signOk" data-id="${draftFileId}">Подтвердить подпись</button></div>`);return}
+  case'signOk':if(!await op('act.sign',{draftFileId:+d.id,code:$('#code').value}))return;modal('');toast('Акт подтверждён');break;
   case'claim':modal(`<h2>Сообщить о проблеме</h2><div class="fld"><label>Что случилось</label><textarea class="inp" id="ctext" rows="3" maxlength="1000" placeholder="Например, отвалилась плитка в ванной"></textarea></div><p class="sm muted">Заявка получит приоритет «Блокирующий» и сразу уйдёт ответственному прорабу и руководству.</p><div class="acts">${closeBtn}<button class="btn dng" data-a="claimSend">Отправить</button></div>`);return;
   case'claimSend':if(!await op('claim.create',{property:o.id,text:$('#ctext').value}))return;modal('');toast('Заявка создана, руководство уведомлено');break;
   case'claimTake':if(!await op('claim.take',{id:+d.id}))return;toast('Реакция зафиксирована');break;

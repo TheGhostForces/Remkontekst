@@ -263,6 +263,37 @@ CREATE TABLE IF NOT EXISTS files (               -- загруженные фо�
 );
 ALTER TABLE property_photos ADD COLUMN IF NOT EXISTS file_id int REFERENCES files(id) ON DELETE SET NULL;
 
+ALTER TABLE files ADD COLUMN IF NOT EXISTS generated_document boolean NOT NULL DEFAULT false;
+
+CREATE TABLE IF NOT EXISTS handover_packages (
+  id serial PRIMARY KEY,
+  property_id int NOT NULL REFERENCES properties(id) ON DELETE CASCADE,
+  handover_date date NOT NULL,
+  snapshot jsonb NOT NULL,
+  draft_file_id int REFERENCES files(id) ON DELETE SET NULL,
+  draft_hash text,
+  warranty_file_id int REFERENCES files(id) ON DELETE SET NULL,
+  signed_file_id int REFERENCES files(id) ON DELETE SET NULL,
+  signed_at timestamptz,
+  signature_mode text CHECK (signature_mode IN ('sms','demo')),
+  signature_phone_tail text,
+  signature_message_id text,
+  superseded_at timestamptz
+);
+CREATE UNIQUE INDEX IF NOT EXISTS ix_current_handover ON handover_packages(property_id) WHERE superseded_at IS NULL;
+
+CREATE TABLE IF NOT EXISTS act_sms_challenges (
+  package_id int PRIMARY KEY REFERENCES handover_packages(id) ON DELETE CASCADE,
+  nonce uuid NOT NULL UNIQUE,
+  code_digest text NOT NULL,
+  requested_at timestamptz NOT NULL DEFAULT now(),
+  expires_at timestamptz NOT NULL,
+  attempts int NOT NULL DEFAULT 0,
+  sent_at timestamptz,
+  provider_message_id text,
+  mode text NOT NULL CHECK (mode IN ('sms','demo'))
+);
+
 CREATE TABLE IF NOT EXISTS shifts (              -- табель рабочего времени с геопозицией
   id           serial PRIMARY KEY,
   user_id      int NOT NULL REFERENCES users(id),

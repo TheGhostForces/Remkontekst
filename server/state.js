@@ -4,6 +4,7 @@ const { pool } = require('./db');
 const q = (s, p) => pool.query(s, p).then(r => r.rows);
 const U = s => { const [y, m, d] = String(s).split('-').map(Number); return Date.UTC(y, m - 1, d); };
 const by = (rows, key) => rows.reduce((m, r) => ((m[r[key]] = m[r[key]] || []).push(r), m), {});
+const { canReadHandover } = require('./files');
 const { GEOZONE_M } = require('./model');
 const OFFICE = ['director', 'manager', 'estimator', 'accountant', 'buyer'];
 
@@ -68,7 +69,7 @@ async function loadState(scope) {
   const ids = props.map(p => p.id);
   const poRoles = ['director', 'manager', 'accountant', 'buyer'].includes(scope.role);
   const canReadFinance = ['director', 'manager', 'accountant'].includes(scope.role);
-  const [tasks, deps, reps, ests, lines, pays, photos, tl, claims, crs, docs, tx, notes, cart, pos, inv, items, sups, ver, open, todaySec, shifts, materialCosts] = await Promise.all([
+  const [tasks, deps, reps, ests, lines, pays, photos, tl, claims, crs, docs, handovers, tx, notes, cart, pos, inv, items, sups, ver, open, todaySec, shifts, materialCosts] = await Promise.all([
     q('SELECT t.*, u.full_name owner FROM tasks t LEFT JOIN users u ON u.id=t.assignee_id WHERE t.property_id=ANY($1) ORDER BY t.id', [ids]),
     q('SELECT d.task_id, t.stage_key FROM task_dependencies d JOIN tasks t ON t.id=d.depends_on_id WHERE t.property_id=ANY($1) ORDER BY d.depends_on_id', [ids]),
     q('SELECT r.task_id, r.checklist_data FROM daily_reports r JOIN tasks t ON t.id=r.task_id WHERE t.property_id=ANY($1)', [ids]),
@@ -80,7 +81,12 @@ async function loadState(scope) {
     q('SELECT * FROM timeline_events WHERE property_id=ANY($1) ORDER BY id DESC', [ids]),
     q('SELECT * FROM claims WHERE property_id=ANY($1) ORDER BY id', [ids]),
     q('SELECT * FROM change_requests WHERE property_id=ANY($1)', [ids]),
-    q("SELECT id, property_id, title, mime, size, created_at::date::text d FROM files WHERE kind='document' AND property_id=ANY($1) ORDER BY id", [ids]),
+    q(`SELECT f.id, f.property_id, f.title, f.mime, f.size, f.created_at::date::text d FROM files f
+      WHERE f.kind='document' AND f.property_id=ANY($1) AND ($2 OR NOT f.generated_document)
+      AND NOT EXISTS (SELECT 1 FROM handover_packages h WHERE h.property_id=f.property_id AND h.superseded_at IS NULL
+        AND f.id IN (h.draft_file_id,h.signed_file_id,h.warranty_file_id)) ORDER BY f.id`, [ids, canReadHandover(scope.role)]),
+    canReadHandover(scope.role) ? q(`SELECT property_id, handover_date::text date, draft_file_id, signed_file_id, warranty_file_id, signature_mode
+      FROM handover_packages WHERE property_id=ANY($1) AND superseded_at IS NULL`, [ids]) : [],
     isClient ? [] : q(`SELECT t.*, u.full_name who FROM transactions t LEFT JOIN users u ON u.id=t.author_id WHERE t.property_id=ANY($1) ORDER BY t.id DESC LIMIT 300`, [ids]),
     isClient ? [] : q('SELECT * FROM notifications WHERE property_id=ANY($1) OR ($2 AND property_id IS NULL) ORDER BY id DESC LIMIT 100', [ids, office]),
     isClient ? [] : q(`SELECT c.* FROM cart_items c WHERE ${office ? 'TRUE' : 'c.author=$1'} ORDER BY c.id`, office ? [] : [scope.name]),
@@ -108,6 +114,7 @@ async function loadState(scope) {
   const CL = by(claims, 'property_id'), CR = Object.fromEntries(crs.map(r => [r.property_id, r])), DC = by(docs, 'property_id');
   const shiftsByProperty = by(shifts, 'property');
   const materialsByProperty = Object.fromEntries(materialCosts.map(row => [row.property_id, row]));
+  const handoverByProperty = Object.fromEntries(handovers.map(h => [h.property_id, h]));
   const objs = props.map(p => {
     const active = (E[p.id] || []).find(e => e.status === 'active');
     const o = {
@@ -130,6 +137,9 @@ async function loadState(scope) {
       claims: (CL[p.id] || []).map(c => ({ id: c.id, text: c.claim_text, status: c.status, t0: +c.created_ms, react: c.reaction_time, reactMs: c.reaction_ms == null ? null : +c.reaction_ms })),
       cr: CR[p.id] ? { status: CR[p.id].status, line: CR[p.id].line_id, qty: +CR[p.id].qty, text: CR[p.id].request_text, opts: CR[p.id].options } : null,
     };
+    const handover = handoverByProperty[p.id];
+    if (handover) o.handover = {date:handover.date, draft:handover.draft_file_id, signed:handover.signed_file_id,
+      warranty:handover.warranty_file_id, mode:handover.signature_mode};
     if (canReadFinance) {
       o.finance = summarizeFinance(o, active, P[p.id] || [], materialsByProperty[p.id], shiftsByProperty[p.id] || []);
     }

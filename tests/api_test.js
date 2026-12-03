@@ -89,13 +89,56 @@ const JPEG=Buffer.concat([Buffer.from([0xFF,0xD8,0xFF,0xE0]),Buffer.alloc(40,1)]
  ok('pay twice rejected',(await orl.op('payment.pay',{property:1,no:3})).s===400);
  r=await cl.op('cr.approve',{opt:1});ok('client approves',r.s===200&&r.j.state.objs[0].est.find(l=>l.name.includes('Дуб серый')),r.j);
  ok('approve twice rejected',(await cl.op('cr.approve',{opt:0})).s===400);
- r=await cl.op('act.requestCode',{});ok('sms code (demo)',r.j.result.demoCode?.length===4,r.j);
- ok('wrong code',(await cl.op('act.sign',{code:'0000'})).s===400);
- ok('sign act',(await cl.op('act.sign',{code:r.j.result.demoCode})).j.state.objs[0].actSigned===true);
+ ok('act signing unavailable before handover',(await cl.op('act.requestCode',{})).s===409);
+ ok('cannot hand over incomplete project',(await orl.op('property.handover',{property:1})).s===400);
+ let closed=true;
+ for(const t of (await gro.st()).objs[0].tasks.filter(t=>t.status!=='done')){
+  for(let i=0;i<t.cl.length;i++){
+   if(!t.cl[i].photo)closed&&=(await gro.op('checklist.photo',{property:1,k:t.k,i,fileId:up.j.id})).s===200;
+   if(!t.cl[i].done)closed&&=(await gro.op('checklist.toggle',{property:1,k:t.k,i,done:true})).s===200;
+  }
+  closed&&=(await gro.op('task.complete',{property:1,k:t.k})).s===200;
+ }
+ ok('remaining stages completed for handover',closed);
+ const handed=await orl.op('property.handover',{property:1});
+ const doc=handed.j?.state?.objs.find(o=>o.id===1)?.handover;
+ ok('handover creates warranty and act draft',handed.s===200&&doc?.draft&&doc?.warranty,handed.j?.error);
+ ok('cannot access another manager’s act',(await leb.req('GET','/api/files/'+doc?.draft)).s===404);
+ ok('foreman does not receive client act PDFs',(await gro.req('GET','/api/files/'+doc?.draft)).s===404);
+ const getPdf=async(id)=>{const a=await fetch(B+'/api/files/'+id,{headers:{Cookie:cl.ck}});return {status:a.status,bytes:Buffer.from(await a.arrayBuffer())}};
+ const draft=await getPdf(doc?.draft), warranty=await getPdf(doc?.warranty);
+ ok('client can open act draft and warranty',draft.status===200&&warranty.status===200&&draft.bytes.subarray(0,4).toString()==='%PDF'&&warranty.bytes.subarray(0,4).toString()==='%PDF');
+ const draftFileId=doc?.draft;
+ ok('old act version cannot be confirmed',(await cl.op('act.requestCode',{draftFileId:draftFileId-1})).s===409);
+ r=await cl.op('act.requestCode',{draftFileId});ok('sms code (demo)',r.j?.result?.demoCode?.length===4,r.j?.error);
+ const demoCode=r.j?.result?.demoCode;
+ ok('sms resend cooldown',(await cl.op('act.requestCode',{draftFileId})).s===429);
+ ok('wrong code',(await cl.op('act.sign',{draftFileId,code:'0000'})).s===400);
+ const sign=await cl.op('act.sign',{draftFileId,code:demoCode});
+ const signed=sign.j?.state?.objs[0].handover;
+ ok('act confirmed and stored as a separate PDF',sign.s===200&&sign.j.state.objs[0].actSigned&&signed?.signed!==draftFileId&&signed?.mode==='demo',sign.j?.error);
+ const finalPdf=await getPdf(signed?.signed);
+ ok('signed PDF downloadable and draft unchanged',finalPdf.status===200&&finalPdf.bytes.subarray(0,4).toString()==='%PDF'&&(await getPdf(draftFileId)).bytes.equals(draft.bytes));
+ ok('signed act cannot be signed again',(await cl.op('act.sign',{draftFileId,code:demoCode})).s===409);
+ const legacy=await leb.op('property.handover',{property:4,date:so.today});
+ const archived=legacy.j?.state?.objs.find(o=>o.id===4);
+ ok('legacy signatures preserved without generating a fictitious signed PDF',legacy.s===200&&archived?.actSigned&&archived?.handover?.warranty&&archived.handover.signed===null&&archived.handover.draft===null);
  r=await cl.op('claim.create',{text:'Отвалилась плитка в ванной'});const o1=r.j.state.objs[0];ok('claim creates alarm',o1.alarm&&o1.status==='alarm'&&o1.claims[0].status==='new',o1.status);
  const cid=o1.claims[0].id;
  ok('foreman takes claim',(await gro.op('claim.take',{id:cid})).s===200);
  r=await gro.op('claim.close',{id:cid});ok('claim closed, alarm off',r.j.state.objs[0].alarm===false);
+ const reopened=await orl.op('property.setFunnel',{property:1,stage:'В работе'});
+ const reissued=await orl.op('property.setFunnel',{property:1,stage:'Сдан'});
+ const secondDraft=reissued.j?.state?.objs.find(o=>o.id===1)?.handover?.draft;
+ ok('reissue creates a new draft and keeps the original signed file',reopened.s===200&&reissued.s===200&&secondDraft&&secondDraft!==draftFileId&&(await getPdf(signed?.signed)).status===200);
+ ok('superseded act cannot request a code',(await cl.op('act.requestCode',{draftFileId})).s===409);
+ const nextCode=await cl.op('act.requestCode',{draftFileId:secondDraft});
+ let wrongAttempts=0;
+ for(let i=0;i<5;i++){
+  if((await cl.op('act.sign',{draftFileId:secondDraft,code:'0000'})).s===400)wrongAttempts++;
+ }
+ ok('five incorrect attempts are persisted',nextCode.s===200&&wrongAttempts===5);
+ ok('correct code is locked after excessive attempts',(await cl.op('act.sign',{draftFileId:secondDraft,code:nextCode.j?.result?.demoCode})).s===429);
  // склад и заказы
  r=await orl.op('cart.add',{item:1,qty:5});ok('cart',r.s===200);
  ok('foreman cannot send PO',(await gro.op('po.send',{})).s===403);

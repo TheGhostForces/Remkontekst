@@ -345,6 +345,15 @@ CREATE TABLE IF NOT EXISTS project_templates (
 );
 CREATE UNIQUE INDEX IF NOT EXISTS ix_project_templates_name ON project_templates(lower(name));
 
+ALTER TABLE tasks ADD COLUMN IF NOT EXISTS subcontractor text;
+CREATE SEQUENCE IF NOT EXISTS project_task_seq START 1000000;
+SELECT setval('project_task_seq',GREATEST((SELECT last_value FROM project_task_seq),COALESCE((SELECT max(id) FROM tasks),0)));
+ALTER TABLE estimates ADD COLUMN IF NOT EXISTS has_lines_snapshot boolean NOT NULL DEFAULT false;
+ALTER TABLE estimate_lines ADD COLUMN IF NOT EXISTS lineage uuid;
+ALTER TABLE estimate_lines ALTER COLUMN lineage SET DEFAULT gen_random_uuid();
+ALTER TABLE estimate_lines ADD COLUMN IF NOT EXISTS stage_label text;
+UPDATE estimate_lines l SET lineage=gen_random_uuid()
+  FROM estimates e WHERE e.id=l.estimate_id AND e.status='active' AND l.lineage IS NULL;
 CREATE SEQUENCE IF NOT EXISTS estimate_seq START 10000;
 CREATE SEQUENCE IF NOT EXISTS estimate_line_seq START 1000000;
 CREATE SEQUENCE IF NOT EXISTS po_seq START 2000;

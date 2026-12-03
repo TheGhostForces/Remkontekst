@@ -63,10 +63,10 @@ async function issueDocuments(x, property, handoverDate) {
   const lines = await x.q(`SELECT l.title, i.unit, l.quantity, l.line_total
     FROM estimate_lines l JOIN items i ON i.id=l.item_id WHERE l.estimate_id=$1 ORDER BY l.id`, [estimate.id]);
   if (!lines.length) return null;
-  const tasks = await x.q(`SELECT t.warranty_years, t.name, t.assignee_id, u.full_name
+  const tasks = await x.q(`SELECT t.warranty_years, t.name, t.assignee_id, t.subcontractor, u.full_name
     FROM tasks t LEFT JOIN users u ON u.id=t.assignee_id WHERE t.property_id=$1 ORDER BY t.id`, [property.id]);
   const stages = tasks.map(t => ({
-    name: t.name, assigneeId: t.assignee_id, assigneeName: t.full_name,
+    name: t.name, assigneeId: t.assignee_id, assigneeName: t.full_name, subcontractor:t.subcontractor,
     years: t.warranty_years ?? 2,
   }));
   const [{number}] = await x.q("SELECT nextval(pg_get_serial_sequence('handover_packages','id'))::int number");

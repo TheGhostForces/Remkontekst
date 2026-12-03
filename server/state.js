@@ -70,11 +70,11 @@ async function loadState(scope) {
   const poRoles = ['director', 'manager', 'accountant', 'buyer'].includes(scope.role);
   const canReadFinance = ['director', 'manager', 'accountant'].includes(scope.role);
   const [tasks, deps, reps, ests, lines, pays, photos, tl, claims, crs, docs, handovers, tx, notes, cart, pos, inv, items, sups, ver, open, todaySec, shifts, materialCosts, templates, roster] = await Promise.all([
-    q('SELECT t.*, u.full_name owner FROM tasks t LEFT JOIN users u ON u.id=t.assignee_id WHERE t.property_id=ANY($1) ORDER BY t.id', [ids]),
+    q('SELECT t.*, u.full_name owner, parent.stage_key parent FROM tasks t LEFT JOIN users u ON u.id=t.assignee_id LEFT JOIN tasks parent ON parent.id=t.parent_task_id WHERE t.property_id=ANY($1) ORDER BY t.id', [ids]),
     q('SELECT d.task_id, t.stage_key FROM task_dependencies d JOIN tasks t ON t.id=d.depends_on_id WHERE t.property_id=ANY($1) ORDER BY d.depends_on_id', [ids]),
     q('SELECT r.task_id, r.checklist_data FROM daily_reports r JOIN tasks t ON t.id=r.task_id WHERE t.property_id=ANY($1)', [ids]),
     q('SELECT * FROM estimates WHERE property_id=ANY($1) ORDER BY id', [ids]),
-    q(`SELECT l.*, e.property_id, i.unit, i.stocked, u.full_name crew FROM estimate_lines l JOIN estimates e ON e.id=l.estimate_id AND e.status='active'
+    q(`SELECT l.*, e.property_id, i.unit, i.stocked, i.item_type, u.full_name crew FROM estimate_lines l JOIN estimates e ON e.id=l.estimate_id AND e.status='active'
        JOIN items i ON i.id=l.item_id LEFT JOIN users u ON u.id=l.crew_id WHERE e.property_id=ANY($1) ORDER BY l.id`, [ids]),
     q('SELECT * FROM payments WHERE property_id=ANY($1) ORDER BY property_id, payment_no', [ids]),
     q('SELECT * FROM property_photos WHERE property_id=ANY($1) ORDER BY id', [ids]),
@@ -126,13 +126,15 @@ async function loadState(scope) {
       notes: p.notes || '', contract: p.contract_no, actSigned: p.act_signed,
       tasks: (T[p.id] || []).map(t => ({
         id: t.id, k: t.stage_key, n: t.name, dur: t.duration_days, after: (depBy[t.id] || []).map(d => d.stage_key), status: t.status,
-        phase: t.phase, delay: t.delay_days, owner: t.owner, as: off(t.actual_start), ae: off(t.actual_end), cl: repBy[t.id] ? repBy[t.id][0].checklist_data : [],
+        phase:t.phase, parent:t.parent, warranty:t.warranty_years, subcontractor:t.subcontractor,
+        delay:t.delay_days, owner:t.owner, ps:off(t.planned_start), pe:off(t.planned_end), as:off(t.actual_start), ae:off(t.actual_end), cl: repBy[t.id] ? repBy[t.id][0].checklist_data : [],
       })),
       est: (L[p.id] || []).map(l => ({ id: l.id, stage: l.stage_key, name: l.title, unit: l.unit, f: +l.factor, price: +l.unit_price,
-        item: l.stocked ? l.item_id : 0, qty: +l.quantity, auto: l.auto_qty, crew: l.crew })),
+        item: l.stocked ? l.item_id : 0, type:l.item_type, qty: +l.quantity, auto: l.auto_qty, crew: l.crew })),
       pay: (P[p.id] || []).map(x => ({ no: x.payment_no, label: x.label, pct: +x.pct, paid: x.status === 'paid', due: off(x.planned_date) })),
       verLabel: active ? active.version_no : '1.0',
-      ver: (E[p.id] || []).filter(e => e.status === 'archived').map(e => ({ v: e.version_no, total: +e.total_amount, d: off(e.created_on) })),
+      verId: active?.id??null,
+      ver: (E[p.id] || []).filter(e => e.status === 'archived').map(e => ({ id:e.id, v:e.version_no, total:+e.total_amount, d:off(e.created_on) })),
       photos: (PH[p.id] || []).map(x => ({ room: x.room, phase: x.phase, d: off(x.photo_date), h: x.hue || 0, file: x.file_id })),
       docs: (DC[p.id] || []).map(d => ({ id: d.id, title: d.title, mime: d.mime, size: d.size, d: d.d })),
       tl: (TL[p.id] || []).map(e => ({ d: off(e.event_date), h: e.event_time, who: e.actor, txt: e.event_text, ip: e.ip })),
@@ -145,7 +147,7 @@ async function loadState(scope) {
     if (canReadFinance) {
       o.finance = summarizeFinance(o, active, P[p.id] || [], materialsByProperty[p.id], shiftsByProperty[p.id] || []);
     }
-    if (isClient) { delete o.notes; delete o.keys; o.tl = o.tl.map(e => ({ d: e.d, h: e.h, who: e.who, txt: e.txt })); o.est.forEach(l => delete l.crew); o.tasks.forEach(t => delete t.owner); delete o.foreman; }
+    if (isClient) { delete o.notes; delete o.keys; o.tl = o.tl.map(e => ({ d: e.d, h: e.h, who: e.who, txt: e.txt })); o.est.forEach(l => delete l.crew); o.tasks.forEach(t => {delete t.owner;delete t.subcontractor;}); delete o.foreman; }
     return o;
   });
   const ST = { central: {}, obj: {}, transit: {} };

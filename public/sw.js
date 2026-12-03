@@ -1,7 +1,7 @@
 'use strict';
 
-const CACHE = 'remkontekst-shell-v2';
-const ASSETS = ['/', '/offline.js', '/settings.js', '/manifest.webmanifest', '/icons/proplus-192.png', '/icons/proplus-512.png'];
+const CACHE = 'remkontekst-shell-v3';
+const ASSETS = ['/', '/offline.js', '/settings.js', '/timeline.js', '/project-work.js', '/manifest.webmanifest', '/icons/proplus-192.png', '/icons/proplus-512.png'];
 
 self.addEventListener('install', event => {
   event.waitUntil(caches.open(CACHE).then(async cache => {

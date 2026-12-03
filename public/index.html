@@ -122,11 +122,12 @@ linear-gradient(var(--line) 1px,transparent 1px) 0 0/40px 40px,linear-gradient(9
 .gdays{display:flex}.gdays div{flex:none;text-align:center;font-size:11px;color:var(--mute);padding:6px 0;border-bottom:1px solid var(--line)}
 .gdays div.we{background:var(--bg)}.gdays div.td{color:var(--alarm);font-weight:700}
 .ghead .glab{border-bottom:1px solid var(--line);font-weight:600}
-.grow{height:52px;border-bottom:1px solid var(--line)}
+.grow{height:64px;border-bottom:1px solid var(--line)}
 .gcell{position:relative;flex:none}
-.gbar{position:absolute;top:13px;height:26px;border-radius:7px;background:var(--measure);color:#fff;font-size:11.5px;font-weight:600;display:flex;align-items:center;padding:0 8px;overflow:hidden;z-index:2}
+.gbar{position:absolute;top:19px;height:26px;border-radius:7px;background:var(--measure);color:#fff;font-size:11.5px;font-weight:600;display:flex;align-items:center;padding:0 8px;overflow:hidden;z-index:2}
 .gbar.work{background:var(--finish)}.gbar.done{background:var(--done)}
 .gbar.crit{box-shadow:0 0 0 2px var(--alarm)}
+.gbar.gmove{cursor:grab;touch-action:none;user-select:none}
 .gbar .h{position:absolute;right:0;top:0;bottom:0;width:8px;cursor:ew-resize;background:rgba(255,255,255,.35)}
 .garrows{position:absolute;top:0;pointer-events:none;z-index:1;overflow:visible}
 .gtoday{position:absolute;top:0;bottom:0;width:2px;background:var(--alarm);opacity:.55;z-index:3;pointer-events:none}
@@ -202,6 +203,8 @@ linear-gradient(var(--line) 1px,transparent 1px) 0 0/40px 40px,linear-gradient(9
 <div id="toast"></div>
 <script src="/offline.js"></script>
 <script src="/settings.js"></script>
+<script src="/timeline.js"></script>
+<script src="/project-work.js"></script>
 <script>
 'use strict';
 /* ===== утилиты ===== */
@@ -257,7 +260,8 @@ const OBJ=id=>DB.objs.find(o=>o.id===id);
 
 const short=o=>o.addr.split(', ').slice(0,2).join(' ').replace('ул. ','').replace('пр. ','');
 const TK=(o,k)=>o.tasks.find(t=>t.k===k);
-const canStart=(o,t)=>t.after.every(k=>TK(o,k).status==='done');
+const pending=(o,t)=>Timeline.pendingPredecessors(o.tasks,t);
+const canStart=(o,t)=>pending(o,t).length===0;
 const clFrac=t=>t.cl.filter(c=>c.done).length/t.cl.length;
 function prog(o){let a=0,b=0;o.tasks.forEach(t=>{b+=t.dur;a+=t.dur*(t.status==='done'?1:t.status==='work'?clFrac(t):0)});return Math.round(a/b*100)}
 function stat(o){
@@ -267,12 +271,7 @@ function stat(o){
   return o.tasks.some(t=>t.status!=='wait')?'rough':'measure';
 }
 /* график: сроки считаются из зависимостей, критический путь — по запасу времени */
-function sched(o){const m={};
-  o.tasks.forEach(t=>{const s=Math.max(o.start,...t.after.map(k=>m[k].e))+t.delay;m[t.k]={s,e:s+t.dur}});
-  const end=Math.max(...Object.values(m).map(v=>v.e));const ls={};
-  for(let i=o.tasks.length-1;i>=0;i--){const t=o.tasks[i];const sc=o.tasks.filter(x=>x.after.includes(t.k));
-    const lf=sc.length?Math.min(...sc.map(x=>ls[x.k])):end;ls[t.k]=lf-t.dur;m[t.k].crit=(ls[t.k]-m[t.k].s)<=0}
-  m._end=end;return m}
+function sched(o){return Timeline.schedule(o.tasks,o.start)}
 const overdue=o=>{const m=sched(o);return o.tasks.filter(t=>t.status!=='done'&&m[t.k].e<0)};
 const paidSum=o=>o.pay.filter(p=>p.paid).reduce((a,p)=>a+p.pct/100*tot(o),0);
 const debtOf=o=>o.pay.filter(p=>!p.paid&&p.due<0).reduce((a,p)=>a+p.pct/100*tot(o),0);
@@ -377,43 +376,6 @@ function vPassport(){
   </div>`}
 
 /* --- Форма 3: смета --- */
-function vEstimate(){
-  const o=O();const stages=o.tasks.filter(s=>o.est.some(l=>l.stage===s.k));
-  return`<div class="card"><div class="hd" style="flex-wrap:wrap"><div><div class="muted sm">Итого по смете · версия ${o.verLabel}</div><div class="big" style="font-size:34px">${rub(tot(o))}</div></div><span class="sp"></span>
-    <label class="sm muted">Площадь, м² <input class="inp num" type="number" step="0.5" min="5" data-c="area" value="${o.area}" ${canEst()?'':'disabled'}></label>
-    ${canEst()?`<button class="btn" data-a="addLine">${ic('plus',15)}Строка</button><button class="btn pri" data-a="saveVer">Сохранить версию ${o.verLabel}</button>`:''}</div>
-    <div class="sm muted" style="margin:6px 0 12px">Объём работ с пометкой «авто» считается от площади. Изменили вручную — пересчёт для строки отключается.</div>
-    <div style="overflow:auto"><table class="tbl"><thead><tr><th>Работа / материал</th><th>Ед.</th><th class="num">Объём</th><th class="num">Цена, ₽</th><th class="num">Сумма</th><th>Исполнитель</th><th></th></tr></thead><tbody>
-    ${stages.map(s=>{const L=o.est.filter(l=>l.stage===s.k);return`<tr class="stage"><td colspan="4">${esc(s.n)}</td><td class="num">${rub(L.reduce((a,l)=>a+l.qty*l.price,0))}</td><td></td><td></td></tr>`+
-      L.map(l=>`<tr><td>${l.item||l.name.includes('Плитка')||l.name.includes('Ламинат')?'<span class="tag">материал</span> ':''}${esc(l.name)}</td><td>${esc(l.unit)}</td>
-      <td class="num"><input class="inp num" type="number" step="0.1" min="0" data-c="qty" data-l="${l.id}" value="${l.qty}" aria-label="Объём" ${canEst()?'':'disabled'}> ${l.auto?'<span class="tag">авто</span>':''}</td>
-      <td class="num"><input class="inp num" type="number" step="1" min="0" data-c="price" data-l="${l.id}" value="${l.price}" aria-label="Цена" ${canEst()?'':'disabled'}></td><td class="num b">${rub(l.qty*l.price)}</td>
-      <td>${l.item||/Плитка|Ламинат /.test(l.name)&&l.price>1000?'<span class="muted">—</span>':`<select class="sel" data-c="crew" data-l="${l.id}">${foremen(l.crew).map(f=>`<option ${l.crew===f?'selected':''}>${esc(f)}</option>`).join('')}</select>`}</td><td>${canEst()?`<button class="btn sm" data-a="delLine" data-id="${l.id}" aria-label="Удалить строку">${ic('x',14)}</button>`:''}</td></tr>`).join('')}).join('')}
-    </tbody></table></div></div>
-  <div class="card" style="margin-top:16px"><h2>История версий</h2><table class="tbl"><tbody><tr><td>Версия ${o.verLabel} <span class="tag">рабочая</span></td><td class="muted">сейчас</td><td class="num b">${rub(tot(o))}</td></tr>${o.ver.slice().reverse().map(v=>`<tr><td>Версия ${v.v}</td><td class="muted">${fd(v.d)}</td><td class="num b">${rub(v.total)}</td></tr>`).join('')}</tbody></table></div>`}
-
-/* --- Форма 4: Гант --- */
-const GW=30,GL=270;
-function vGantt(){
-  const o=O(),m=sched(o);const T=o.tasks;
-  const min=Math.min(...T.map(t=>m[t.k].s),0)-1,max=Math.max(m._end,0)+2,days=max-min,W=days*GW,x=d=>(d-min)*GW;
-  const idx=Object.fromEntries(T.map((t,i)=>[t.k,i]));
-  const arrows=T.flatMap(t=>t.after.map(k=>{const a=m[k],b=m[t.k];const x1=x(a.e),y1=idx[k]*52+26,x2=x(b.s),y2=idx[t.k]*52+26;
-    return`<path d="M${x1} ${y1} H${x1+8} V${y2} H${x2-1}" fill="none" stroke="var(--mute)" stroke-width="1.4" marker-end="url(#ar)"/>`})).join('');
-  return`<div class="hd sm" style="margin-bottom:12px;flex-wrap:wrap"><div class="legend"><span style="--c:var(--done)"><i></i>Сдан</span><span style="--c:var(--finish)"><i></i>В работе</span><span style="--c:var(--measure)"><i></i>Ожидает</span><span style="--c:var(--alarm)"><i></i>Критический путь</span></div><span class="sp"></span>
-    <span class="muted">Плановая сдача: <b style="color:${m._end>o.due?'var(--alarm)':'var(--ink)'}">${fd(m._end)}</b> · по договору ${fd(o.due)}</span></div>
-  <div class="gscroll"><div class="ginner" style="width:${GL+W}px">
-    <div class="ghead"><div class="glab">Этап · ответственный</div><div class="gdays" style="width:${W}px">${Array.from({length:days},(_,i)=>{const d=min+i,dt=ad(d),we=dt.getDay()%6===0;return`<div class="${we?'we':''} ${d===0?'td':''}" style="width:${GW}px">${dt.getDate()}</div>`}).join('')}</div></div>
-    <div style="position:relative">
-    ${T.map(t=>{const r=m[t.k];const blocked=t.status==='wait'&&!canStart(o,t);const f=t.status==='work'?Math.round(clFrac(t)*100):0;
-      return`<div class="grow"><div class="glab"><div style="flex:1;min-width:0"><div class="b">${esc(t.n)}</div><select class="sel" style="min-height:26px;padding:1px 6px;font-size:12.5px" data-c="owner" data-k="${t.k}">${foremen(t.owner).map(f=>`<option ${t.owner===f?'selected':''}>${esc(f)}</option>`).join('')}</select></div>
-        <div style="display:flex;flex-direction:column;gap:3px"><button class="btn sm" data-a="cycle" data-k="${t.k}" title="Сменить статус">${t.status==='done'?'Сдан':t.status==='work'?'В работе':blocked?'Заблок.':'Ожидает'}</button><span style="display:flex;gap:3px"><button class="btn sm" data-a="delay" data-k="${t.k}" data-n="-1" aria-label="Раньше на день">−1д</button><button class="btn sm" data-a="delay" data-k="${t.k}" data-n="1" aria-label="Позже на день">+1д</button></span></div></div>
-        <div class="gcell" style="width:${W}px;background:repeating-linear-gradient(90deg,transparent 0 ${GW-1}px,var(--line) ${GW-1}px ${GW}px)">
-        <div class="gbar ${t.status} ${r.crit&&t.status!=='done'?'crit':''}" style="left:${x(r.s)}px;width:${t.dur*GW}px">${f?`<span style="position:absolute;inset:0;width:${f}%;background:rgba(255,255,255,.28)"></span>`:''}<span style="position:relative">${t.dur} дн.${t.delay?` · +${t.delay}`:''}</span><span class="h" data-h="${t.k}" title="Потяните, чтобы изменить срок"></span></div></div></div>`}).join('')}
-    <svg class="garrows" style="left:${GL}px" width="${W}" height="${T.length*52}"><defs><marker id="ar" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0 8 4 0 8z" fill="var(--mute)"/></marker></defs>${arrows}</svg>
-    <div class="gtoday" style="left:${GL+x(0)+GW/2}px" title="Сегодня"></div></div></div></div>
-  <p class="muted sm">Стрелки — физические зависимости: этап не начнётся, пока не закрыты предыдущие. Если сдвинуть или растянуть этап, следующие сдвигаются сами.</p>`}
-
 /* --- Форма 5: склад --- */
 const onObj=id=>Object.values(ST.obj).reduce((a,b)=>a+(b[id]||0),0);
 const totalOf=id=>(ST.central[id]||0)+onObj(id);
@@ -558,18 +520,20 @@ function mFeed(){const Ls=DB.objs;const od=Ls.reduce((a,o)=>a+overdue(o).length,
     <div class="hd"><button class="mbtn" style="min-height:46px;font-size:15px" data-a="mOpen" data-id="${o.id}">Открыть</button><button class="mbtn ok" style="min-height:46px;font-size:15px" data-a="mShift" data-id="${o.id}">Начать смену</button></div></div>`).join('')}
   <button class="mbtn dng" data-a="sos">SOS / Авария</button>`}
 function mObj(){const o=MO();const m=sched(o);
-  const T=o.tasks.filter(t=>t.status!=='done').sort((a,b)=>m[a.k].s-m[b.k].s);
+  const T=Timeline.hierarchy(o.tasks).filter(({task})=>task.status!=='done').sort((a,b)=>m[a.task.k].s-m[b.task.k].s);
   return`<div class="ptitle"><h1>${esc(short(o))}</h1><button class="round sm" data-a="voice" aria-label="Голосовой ввод">${ic('mic',20)}</button></div>
   <div class="hd sm">${DB.objs.map(x=>`<button class="btn sm ${x.id===o.id?'pri':''}" data-a="mOpen" data-id="${x.id}">${esc(short(x))}</button>`).join('')}</div>
   <div class="muted sm">Наряд-задание на сегодня · ${fd(0)}</div>
-  ${T.map(t=>{const lock=!canStart(o,t);const f=Math.round(clFrac(t)*100);
-    return`<button class="task ${lock?'lock':''}" data-a="mTask" data-k="${t.k}"><span class="cb">${ic('check',18)}</span><div style="flex:1"><b>${esc(t.n)}</b><div class="muted sm">${lock?'Ждёт: '+t.after.filter(k=>TK(o,k).status!=='done').map(k=>esc(TK(o,k).n)).join(', '):'до '+fd(m[t.k].e)+(m[t.k].e<0?' · просрочено':'')}</div>${f?`<div class="bar" style="margin-top:6px"><i style="width:${f}%"></i></div>`:''}</div>${lock?ic('lock'):ic('cam')}</button>`}).join('')||'<div class="empty">Все этапы закрыты. Менеджер может сдавать объект.</div>'}`}
+  ${T.map(({task:t,depth})=>{const lock=!canStart(o,t);const f=Math.round(clFrac(t)*100);
+    return`<button class="task ${lock?'lock':''}" style="padding-left:${12+depth*8}px" data-a="mTask" data-k="${t.k}"><span class="cb">${ic('check',18)}</span><div style="flex:1"><b>${depth?'↳ ':''}${esc(t.n)}</b><div class="muted sm">${lock?'Ждёт: '+pending(o,t).map(task=>esc(task.n)).join(', '):'до '+fd(m[t.k].e)+(m[t.k].e<0?' · просрочено':'')}</div>${f?`<div class="bar" style="margin-top:6px"><i style="width:${f}%"></i></div>`:''}</div>${lock?ic('lock'):ic('cam')}</button>`}).join('')||'<div class="empty">Все этапы закрыты. Менеджер может сдавать объект.</div>'}`}
 function mCheck(){const o=MO(),t=TK(o,M.taskK);if(!t)return mObj();
-  const ok=t.cl.every(c=>c.done),lock=!canStart(o,t);
+  const children=o.tasks.filter(task=>task.parent===t.k&&task.status!=='done');
+  const ok=t.cl.every(c=>c.done)&&!children.length,lock=!canStart(o,t);
   return`<div class="ptitle"><button class="round sm" style="background:var(--card);color:var(--ink);border:1px solid var(--line)" data-a="m" data-s="obj" aria-label="Назад">${ic('back',20)}</button><h1>${esc(t.n)}</h1></div>
   <div class="muted sm">${esc(short(o))} · пока всё не отмечено с фото, этап не сдать</div>
-  ${lock?`<div class="banner warn" style="margin:0">${ic('lock')}<span class="sm">Сначала закройте: ${t.after.filter(k=>TK(o,k).status!=='done').map(k=>esc(TK(o,k).n)).join(', ')}</span></div>`:''}
+  ${lock?`<div class="banner warn" style="margin:0">${ic('lock')}<span class="sm">Сначала закройте: ${pending(o,t).map(task=>esc(task.n)).join(', ')}</span></div>`:''}
   ${t.cl.map((c,i)=>`<div class="cl"><button class="cb ${c.done?'on':''}" data-a="chk" data-i="${i}" ${c.photo&&!lock?'':'disabled'} aria-label="Отметить">${ic('check',18)}</button><span style="flex:1">${esc(c.t)}</span><button class="cm ${c.photo?'on':''}" data-a="cam" data-i="${i}" aria-label="Сделать фото" ${lock?'disabled':''} style="${c.pendingPhoto||c.photoId?'padding:0;overflow:hidden':''}">${c.pendingPhoto||c.photoId?`<img src="${c.pendingPhoto||'/api/files/'+c.photoId}" alt="" style="width:100%;height:100%;object-fit:cover">`:ic('cam',20)}</button></div>`).join('')}
+  ${children.length?`<p class="muted sm">Сначала завершите подзадачи: ${children.map(child=>esc(child.n)).join(', ')}.</p>`:''}
   <button class="mbtn ok" data-a="submit" ${ok&&!lock?'':'disabled'}>Сдать этап</button>`}
 function mStock(){const o=MO();const b=ST.obj[o.id]||{};
   return`<div class="ptitle"><h1>Склад на объекте</h1></div><div class="hd sm">${DB.objs.map(x=>`<button class="btn sm ${x.id===o.id?'pri':''}" data-a="mOpen" data-id="${x.id}" data-to="stock">${esc(short(x))}</button>`).join('')}</div>
@@ -740,15 +704,22 @@ function getPos(o){return new Promise(res=>{
 /* ===== отрисовка ===== */
 function render(){
   const y=$('.content')?$('.content').scrollTop:0;
+  const ganttScroll=$('.gscroll')?.scrollLeft??0;
   const body=!ME?vLogin():ROLE==='foreman'?vMobile():ROLE==='client'?vClient():vOffice();
   $('#app').innerHTML=`<div class="modebar"><div class="brand"><span class="logo">${ic('home',15)}</span>РемКонтекст</div>${ME?`<span class="who">${esc(ME.name)} · ${ROLE_RU[ROLE]}</span><button class="btn sm" style="background:none;color:#fff;border-color:rgba(255,255,255,.3)" data-a="logout">Выйти</button>`:''}</div>${body}`;
-  if($('.content'))$('.content').scrollTop=y}
+  if($('.content'))$('.content').scrollTop=y;
+  if($('.gscroll'))$('.gscroll').scrollLeft=ganttScroll;
+}
 
 /* ===== действия ===== */
 const ROOMS=['Кухня','Гостиная','Спальня','Ванная','Коридор','Балкон'];
 async function act(a,d){
   if(a.startsWith('cfg')){try{await settingsAction(a,d)}catch{toast('Не удалось сохранить изменения',1)}render();return}
   const o=OBJ(S.objId);let r;
+  if(['foldEstimate','addLine','addLineGo','estimateArchive','estimateCompare'].includes(a)||a.startsWith('work')){
+    try{await projectWorkAction(a,d,o)}catch{toast('Не удалось загрузить данные',1)}
+    render();return;
+  }
   switch(a){
   case'nav':
     if(d.s==='settings'){try{if(!await loadSettingsScreen())return}catch{toast('Нет связи с сервером',1);return}}
@@ -811,8 +782,6 @@ async function act(a,d){
   case'cycle':{const t=TK(o,d.k);if(t.status==='done'){toast('Этап уже сдан');return}
     if(!await op(t.status==='wait'?'task.start':'task.complete',{property:o.id,k:d.k}))return;break}
   case'delay':if(!await op('task.delay',{property:o.id,k:d.k,n:+d.n}))return;break;
-  case'addLine':modal(`<h2>Новая строка сметы</h2><div class="fld"><label>Этап</label><select class="sel" id="a_st">${o.tasks.map(s=>`<option value="${s.k}">${esc(s.n)}</option>`).join('')}</select></div><div class="fld"><label>Название</label><input class="inp" id="a_nm"></div><div class="fld"><label>Единица</label><input class="inp" id="a_un" placeholder="м², шт, п.м."></div><div class="fld"><label>Объём</label><input class="inp" id="a_q" type="number" min="0" step="0.1" value="1"></div><div class="fld"><label>Цена, ₽</label><input class="inp" id="a_p" type="number" min="0" value="0"></div><div class="acts">${closeBtn}<button class="btn pri" data-a="addLineGo">Добавить</button></div>`);return;
-  case'addLineGo':if(!await op('estimate.line.add',{property:o.id,stage:$('#a_st').value,name:$('#a_nm').value,unit:$('#a_un').value,qty:$('#a_q').value,price:$('#a_p').value}))return;modal('');break;
   case'delLine':if(!confirm('Удалить строку из сметы?'))return;if(!await op('estimate.line.delete',{id:+d.id}))return;break;
   case'upPhoto':modal(`<h2>Загрузить фото</h2><div class="fld"><label>Комната</label><select class="sel" id="u_room">${ROOMS.map(x=>`<option>${x}</option>`).join('')}</select></div><div class="fld"><label>Этап</label><select class="sel" id="u_ph">${['До','В процессе','После'].map(x=>`<option ${x===S.ptab?'selected':''}>${x}</option>`).join('')}</select></div><div class="acts">${closeBtn}<button class="btn pri" data-a="upPhotoGo">${ic('cam',16)}Выбрать фото</button></div>`);return;
   case'upPhotoGo':{const room=$('#u_room').value,ph=$('#u_ph').value;const f=await pickFile('image/*',false);if(!f)return;toast('Загружаем…');
@@ -913,6 +882,7 @@ document.addEventListener('input',e=>{
   $('[data-a="cfgSaveTemplate"]').disabled=false;
 });
 document.addEventListener('change',async e=>{
+  if(e.target.id==='a_item'){fillEstimateItem();return}
   const c=e.target.dataset.c;if(!c)return;const v=e.target.value,o=O();
   if(c==='gps'){M.useGps=e.target.checked}
   else if(c==='fmgr')S.fmgr=v;else if(c==='fst')S.fst=v;else if(c==='q')S.q=v;else if(c==='bi')S.bi=v;
@@ -932,17 +902,42 @@ document.addEventListener('dragover',e=>{const c=e.target.closest&&e.target.clos
 document.addEventListener('dragleave',e=>{const c=e.target.closest&&e.target.closest('[data-drop]');if(c)c.classList.remove('over')});
 document.addEventListener('drop',async e=>{const c=e.target.closest&&e.target.closest('[data-drop]');if(!c)return;e.preventDefault();
   const id=+e.dataTransfer.getData('text/plain');if(!OBJ(id))return;await op('property.setFunnel',{property:id,stage:c.dataset.drop});render()});
-/* график: растягивание этапа мышью */
+/* график: перенос и изменение длительности, с предварительным просмотром */
 let drag=null;
-document.addEventListener('pointerdown',e=>{const h=e.target.closest&&e.target.closest('[data-h]');if(!h||!isStaff())return;e.preventDefault();const t=TK(O(),h.dataset.h);drag={t,x:e.clientX,dur:t.dur,moved:false}});
-document.addEventListener('pointermove',e=>{if(!drag)return;const nd=Math.max(1,drag.dur+Math.round((e.clientX-drag.x)/GW));if(nd!==drag.t.dur){drag.t.dur=nd;drag.moved=true;render()}});
-document.addEventListener('pointerup',async()=>{if(!drag)return;const d=drag;drag=null;if(!d.moved)return;
-  if(!await op('task.setDuration',{property:O().id,k:d.t.k,dur:d.t.dur}))await load();render()});
+document.addEventListener('pointerdown',e=>{
+  const handle=e.target.closest?.('[data-h]');
+  const bar=e.target.closest?.('[data-move]');
+  if(e.button!==0||(!handle&&!bar)||S.screen!=='gantt'||!isStaff())return;
+  const object=O(),k=handle?.dataset.h||bar.dataset.move,t=TK(object,k);
+  if(!t||t.status==='done'||object.handed)return;
+  e.preventDefault();
+  const field=handle?'dur':'delay';
+  drag={t,property:object.id,k,field,base:t[field],x:e.clientX,pointer:e.pointerId};
+});
+document.addEventListener('pointermove',e=>{
+  if(!drag||e.pointerId!==drag.pointer)return;
+  const shift=Math.round((e.clientX-drag.x)/GW);
+  const next=drag.field==='dur'?Math.min(90,Math.max(1,drag.base+shift)):Math.min(3650,Math.max(0,drag.base+shift));
+  if(next!==drag.t[drag.field]){drag.t[drag.field]=next;render()}
+});
+document.addEventListener('pointercancel',e=>{
+  if(!drag||e.pointerId!==drag.pointer)return;
+  drag.t[drag.field]=drag.base;drag=null;render();
+});
+document.addEventListener('pointerup',async e=>{
+  if(!drag||e.pointerId!==drag.pointer)return;
+  const d=drag;drag=null;
+  const value=d.t[d.field];d.t[d.field]=d.base;
+  if(value===d.base)return;
+  if(d.field==='dur')await op('task.setDuration',{property:d.property,k:d.k,dur:value});
+  else await op('task.delay',{property:d.property,k:d.k,n:value-d.base});
+  render();
+});
 setInterval(()=>{const w=$('#wt');if(w)w.textContent=hms(shiftSec())},1000);
 /* несколько пользователей: подтягиваем чужие изменения, когда сами ничего не правим */
 setInterval(async()=>{
   if(ROLE==='foreman'&&FIELD_QUEUE.length){if(!FIELD_QUEUE[0].error)void syncForeman();return}
-  if(!ME||!navigator.onLine||document.querySelector('#modal .ov')||/INPUT|SELECT|TEXTAREA/.test((document.activeElement||{}).tagName||''))return;
+  if(!ME||drag||!navigator.onLine||document.querySelector('#modal .ov')||/INPUT|SELECT|TEXTAREA/.test((document.activeElement||{}).tagName||''))return;
   try{
     const {r,j}=await api('/api/version');
     if(r.status===401||j?.version!==VER){await load();render()}

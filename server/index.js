@@ -12,6 +12,7 @@ const { sendSms } = require('./sms');
 const { seedDatabase } = require('./seed');
 const { initializeTemplates } = require('./project-templates');
 const { loadSettings } = require('./settings');
+const { loadEstimateCatalog, loadVersions } = require('./estimate-versions');
 const files = require('./files');
 
 const q = (s, p) => pool.query(s, p).then(r => r.rows);
@@ -124,6 +125,24 @@ app.post('/api/catalog/photos/:id', auth.authenticate, express.raw({type:()=>tru
   res.json(result);
 }));
 
+const estimateRoles=['director','manager','estimator'];
+app.get('/api/estimate/catalog', auth.authenticate, wrap(async(req,res)=>{
+  if(!estimateRoles.includes(req.user.role))throw new Err('Недостаточно прав для этого действия',403);
+  res.json(await loadEstimateCatalog(q));
+}));
+app.get('/api/properties/:id/estimate-versions',auth.authenticate,wrap(async(req,res)=>{
+  const {role,uid}=req.user;
+  if(!estimateRoles.includes(role))throw new Err('Недостаточно прав для этого действия',403);
+  const id=Number(req.params.id),from=Number(req.query.from);
+  const to=req.query.to==='current'||req.query.to===undefined?null:Number(req.query.to);
+  const valid=n=>Number.isInteger(n)&&n>=1&&n<=2147483647;
+  if(!valid(id)||!valid(from)||(to!==null&&!valid(to)))throw new Err('Версия сметы не найдена',404);
+  if(!(await q("SELECT id FROM properties WHERE id=$1 AND ($2<>'manager' OR manager_id=$3)",[id,role,uid])).length)throw new Err('Объект не найден',404);
+  const versions=await loadVersions(q,id,from,to);
+  if(!versions)throw new Err('Версия сметы не найдена',404);
+  res.set('Cache-Control','no-store').json(versions);
+}));
+
 app.get('/api/state', auth.authenticate, wrap(async (req, res) => res.set('Cache-Control', 'no-store').json(await loadState(scope(req.user)))));
 app.get('/api/version', auth.authenticate, wrap(async (_, res) => res.json({ version: ((await q("SELECT value FROM app_meta WHERE key='version'"))[0] || {}).value || '0' })));
 app.post('/api/op', auth.authenticate, express.json({ limit: '1mb' }), wrap(async (req, res) => {
@@ -162,6 +181,7 @@ app.use('/api', (_, res) => res.status(404).json({ error: 'Не найдено' 
 app.use((err, req, res, next) => { if (err && err.type === 'entity.too.large') return res.status(413).json({ error: 'Файл слишком большой' }); console.error(err); res.status(400).json({ error: 'Некорректный запрос' }); });
 
 const PUB = fs.existsSync(path.join(__dirname, 'public')) ? path.join(__dirname, 'public') : path.join(__dirname, '..', 'public');
+app.get('/timeline.js', (req,res) => res.sendFile(path.join(__dirname,'timeline.js')));
 app.use(express.static(PUB));
 
 init().then(() => app.listen(process.env.PORT || 3000, () => console.log('РемКонтекст: http://localhost:' + (process.env.PORT || 3000))))

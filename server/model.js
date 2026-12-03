@@ -25,16 +25,8 @@ const ESTT = [
 const PAYT = [['Аванс', 30, 0], ['Этап 1: черновые работы', 15, 10], ['Этап 2: инженерные сети', 15, 18], ['Этап 3: чистовая отделка', 15, 26], ['Финальный расчёт', 25, 32]];
 const NORM = { el: { 2: 2.2, 3: 2.0, 4: 0.4 }, sh: { 1: 1.3 }, tile: { 6: 0.1 }, paint: { 5: 0.1, 8: 0.3 }, lam: { 7: 0.63 } };
 const GEOZONE_M = 200;
+const { schedule:sched } = require('./timeline');
 
-/* график: старт этапа = max(начало работ, конец всех предшественников) + задержка */
-function sched(tasks, startOff) {
-  const m = {};
-  tasks.forEach(t => {
-    const s = Math.max(startOff, ...t.after.map(k => m[k].e)) + t.delay;
-    m[t.k] = { s, e: s + t.dur };
-  });
-  return m;
-}
 function stat(p, tasks) {
   if (p.alarm) return 'alarm';
   if (p.handed) return 'done';

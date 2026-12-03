@@ -3,7 +3,7 @@ let pass=0,bad=0;const ok=(n,c,x)=>{c?pass++:(bad++,console.log('FAIL',n,x||''))
 class C{constructor(){this.ck=''}
  async req(m,u,b,raw,h){const r=await fetch(B+u,{method:m,headers:{...(raw?{}:{'Content-Type':'application/json'}),'X-RK':'1',Cookie:this.ck,...(h||{})},body:raw||(b?JSON.stringify(b):undefined)});
   const sc=r.headers.get('set-cookie');if(sc)this.ck=sc.split(';')[0];let j=null;try{j=await r.json()}catch{}return{s:r.status,j,r}}
- login(l,p='remkontekst'){return this.req('POST','/api/login',{login:l,password:p})}
+ login(l,p=process.env.DEMO_PASSWORD||'remkontekst'){return this.req('POST','/api/login',{login:l,password:p})}
  st(){return this.req('GET','/api/state').then(r=>r.j)}
  op(op,args){return this.req('POST','/api/op',{op,args})}}
 const JPEG=Buffer.concat([Buffer.from([0xFF,0xD8,0xFF,0xE0]),Buffer.alloc(40,1)]);
@@ -48,6 +48,13 @@ const JPEG=Buffer.concat([Buffer.from([0xFF,0xD8,0xFF,0xE0]),Buffer.alloc(40,1)]
  ok('second shift rejected',(await gro.op('shift.start',{property:1,lat:55.3213,lng:38.6521})).s===400);
  r=await gro.op('shift.end',{lat:55.34,lng:38.7});ok('shift end out of zone',r.j.result.inZone===false&&r.j.result.dist>200,r.j.result);
  const so2=await orl.st();ok('office got geofence warning',so2.notes.some(n=>n.txt.includes('вне объекта')));
+ const report=so2.objs.find(o=>o.id===1)?.finance;
+ ok('actual material costs include automatic write-off',report?.materials>=3200,report);
+ ok('geofence and locked hourly rate appear in timesheet',so2.shifts?.some(s=>s.property===1&&s.outEnd&&s.rate===450&&s.seconds>=0));
+ ok('manager timesheet stays within assigned properties',so2.shifts?.every(s=>so2.objs.some(o=>o.id===s.property)));
+ for(const c of [cl,gro]){const state=await c.st();ok('restricted role has no finance or timesheet',state.shifts===undefined&&state.objs.every(o=>o.finance===undefined));}
+ r=await gro.op('stock.writeoff',{property:1,item:1});ok('manual write-off succeeds',r.s===200,r.j);
+ ok('actual material costs include manual write-off',(await orl.st()).objs.find(o=>o.id===1)?.finance?.materials===report?.materials+560);
  // смета
  ok('estimator edits',await(async()=>{const e=new C();await e.login('sidorov');const a=await e.op('property.setArea',{property:1,area:60});const s=a.j.state;return a.s===200&&s.objs.length===6&&s.objs[0].est[0].qty===60})());
  r=await orl.op('estimate.line.add',{property:1,stage:'dem',name:'Тест-работа',unit:'шт',qty:2,price:100});ok('add line',r.s===200&&r.j.state.objs[0].est.some(l=>l.name==='Тест-работа'),r.j);
@@ -86,5 +93,6 @@ const JPEG=Buffer.concat([Buffer.from([0xFF,0xD8,0xFF,0xE0]),Buffer.alloc(40,1)]
  ok('manager cannot reset',(await orl.req('POST','/api/reset')).s===403);
  const acc=new C();await acc.login('melnikova');ok('accountant cannot edit tasks',(await acc.op('task.delay',{property:1,k:'el',n:1})).s===403);
  // чужая рекламация
+ ok('accountant can read finance and timesheet',(await acc.st()).shifts?.some(s=>s.property===1)&&(await acc.st()).objs[0].finance?.materials>=3200);
  ok('unknown op',(await orl.op('hack.all',{})).s===404);
  console.log(`pass ${pass}, fail ${bad}`);process.exit(bad?1:0)})();

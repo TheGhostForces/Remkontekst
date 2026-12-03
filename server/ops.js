@@ -78,7 +78,7 @@ async function completeTask(x, p, ts, t) {
     const row = (await x.q("SELECT id, quantity FROM warehouse_inventory WHERE item_id=$1 AND location_type='object' AND location_id=$2 FOR UPDATE", [item, p.id]))[0];
     const take = Math.min(row ? +row.quantity : 0, need);
     if (row) await x.q('UPDATE warehouse_inventory SET quantity=quantity-$1 WHERE id=$2', [take, row.id]);
-    await x.q("INSERT INTO transactions(item_id,warehouse_id,property_id,quantity,op_type,task_id,task_name,author_id,op_time) VALUES($1,$2,$3,$4,'writeoff_auto',$5,$6,$7,to_char(now(),'HH24:MI'))",
+    await x.q("INSERT INTO transactions(item_id,warehouse_id,property_id,quantity,op_type,task_id,task_name,author_id,op_time,unit_cost_at_writeoff) VALUES($1,$2,$3,$4,'writeoff_auto',$5,$6,$7,to_char(now(),'HH24:MI'),(SELECT avg_purchase_price FROM items WHERE id=$1))",
       [item, row ? row.id : null, p.id, -take, t.id, t.n, x.user.uid]);
     if (take < need) {
       const it = (await x.q('SELECT name FROM items WHERE id=$1', [item]))[0].name;
@@ -312,7 +312,7 @@ const OPS = {
     if (!row || +row.quantity <= 0) fail('На объекте нет остатка');
     const take = a.all ? +row.quantity : Math.min(1, +row.quantity);
     await x.q('UPDATE warehouse_inventory SET quantity=quantity-$1 WHERE id=$2', [take, row.id]);
-    await x.q("INSERT INTO transactions(item_id,warehouse_id,property_id,quantity,op_type,task_name,author_id,op_time) VALUES($1,$2,$3,$4,'writeoff_manual','Ручное списание',$5,to_char(now(),'HH24:MI'))", [+a.item, row.id, p.id, -take, x.user.uid]);
+    await x.q("INSERT INTO transactions(item_id,warehouse_id,property_id,quantity,op_type,task_name,author_id,op_time,unit_cost_at_writeoff) VALUES($1,$2,$3,$4,'writeoff_manual','Ручное списание',$5,to_char(now(),'HH24:MI'),(SELECT avg_purchase_price FROM items WHERE id=$1))", [+a.item, row.id, p.id, -take, x.user.uid]);
     return { zero: +row.quantity - take <= 0 };
   } },
   'inventory.check': { roles: FIELD, fn: async (x, a) => {
@@ -337,7 +337,7 @@ const OPS = {
     const p = await getProp(x, a.property);
     if ((await x.q('SELECT 1 FROM shifts WHERE user_id=$1 AND ended_at IS NULL', [x.user.uid])).length) fail('Смена уже начата');
     const lat = num(a.lat), lng = num(a.lng), dist = M.haversine(lat, lng, +p.lat, +p.lng), ok = dist <= M.GEOZONE_M;
-    await x.q('INSERT INTO shifts(user_id,property_id,start_lat,start_lng,start_dist_m) VALUES($1,$2,$3,$4,$5)', [x.user.uid, p.id, lat, lng, dist]);
+    await x.q('INSERT INTO shifts(user_id,property_id,start_lat,start_lng,start_dist_m,hourly_rate_at_start) VALUES($1,$2,$3,$4,$5,(SELECT hourly_rate FROM users WHERE id=$1))', [x.user.uid, p.id, lat, lng, dist]);
     await x.event(p.id, 'Начало смены');
     if (!ok) await x.notify(p.id, 'warn', `${x.user.name} начал смену вне геозоны объекта ${shortAddr(p.address)}: ${dist} м (допустимо ${M.GEOZONE_M} м)`);
     return { inZone: ok, dist };

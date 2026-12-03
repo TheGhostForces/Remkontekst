@@ -287,7 +287,7 @@ function mkObj(c){
   o.tl=[{d:c.start-3,h:'11:20',who:c.mgr,txt:'Договор '+o.contract+' подписан',ip:IP[c.mgr]}];
   if(c.st&&c.st.dem)o.tl.unshift({d:c.start+3,h:'17:40',who:c.foreman,txt:'Закрыт этап «Демонтаж»',ip:IP[c.foreman]});
   return o}
-const DB={objs:[],tx:[],notes:[],cart:[],po:[]};
+const DB={objs:[],tx:[],notes:[],cart:[],po:[],shifts:[]};
 const ST={central:{},obj:{},transit:{}};
 const OBJ=id=>DB.objs.find(o=>o.id===id);
 
@@ -323,7 +323,7 @@ function complete(o,t,who){
 }
 
 /* ===== состояние интерфейса ===== */
-const S={mode:'office',screen:'dash',objId:1,dash:'map',fmgr:'',fst:'',q:'',portal:'office',bi:1,ptab:'До'};
+const S={mode:'office',screen:'dash',objId:1,dash:'map',fmgr:'',fst:'',q:'',portal:'office',bi:1,ptab:'До',shiftUser:'',shiftObject:'',shiftDate:''};
 const M={screen:'feed',objId:1,taskK:null,shift:null,prev:0,loc:'obj',useGps:false,out:false};
 const O=()=>OBJ(S.objId);
 /* ===== офис: общие блоки ===== */
@@ -332,12 +332,12 @@ const ribbon=o=>`<div class="ribbon">${o.tasks.map(t=>{const f=t.status==='done'
   return`<i style="flex:${t.dur}" title="${t.n}"><b class="st-${t.status}" style="width:${f}%"></b></i>`}).join('')}</div>`;
 const objSel=()=>`<select class="sel" data-c="obj" aria-label="Объект">${DB.objs.map(o=>`<option value="${o.id}" ${o.id===S.objId?'selected':''}>${esc(short(o))} — ${esc(o.type)}</option>`).join('')}</select>`;
 const ROLE_RU={director:'Директор',manager:'Менеджер проектов',estimator:'Сметчик',foreman:'Прораб',accountant:'Бухгалтер',buyer:'Снабженец',client:'Заказчик'};
-const ALLNAV=['dash','passport','estimate','gantt','stock','portal','bi'];
-const NAVROLE={director:ALLNAV,manager:ALLNAV,estimator:['dash','passport','estimate','gantt'],accountant:['dash','passport','bi'],buyer:['dash','stock']};
+const ALLNAV=['dash','passport','estimate','gantt','stock','portal','timesheet','bi'];
+const NAVROLE={director:ALLNAV,manager:ALLNAV,estimator:['dash','passport','estimate','gantt'],accountant:['dash','passport','timesheet','bi'],buyer:['dash','stock']};
 let ME=null,ROLE=null;
 const canEst=()=>['director','manager','estimator'].includes(ROLE),isStaff=()=>['director','manager'].includes(ROLE),canPay=()=>['director','manager','accountant'].includes(ROLE),canBuy=()=>['director','manager','buyer'].includes(ROLE);
-const NAV=[['dash','Объекты','map'],['passport','Паспорт объекта','doc'],['estimate','Смета','calc'],['gantt','График работ','gantt'],['stock','Склад и закупки','box'],['portal','Клиентский портал','user'],['bi','Аналитика','chart']];
-const TITLES={dash:'Объекты компании',passport:'Паспорт объекта',estimate:'Интерактивная смета',gantt:'График производства работ',stock:'Склад и закупки',portal:'Клиентский портал',bi:'Аналитика для директора'};
+const NAV=[['dash','Объекты','map'],['passport','Паспорт объекта','doc'],['estimate','Смета','calc'],['gantt','График работ','gantt'],['stock','Склад и закупки','box'],['portal','Клиентский портал','user'],['timesheet','Табель','doc'],['bi','Аналитика','chart']];
+const TITLES={dash:'Объекты компании',passport:'Паспорт объекта',estimate:'Интерактивная смета',gantt:'График производства работ',stock:'Склад и закупки',portal:'Клиентский портал',timesheet:'Табель рабочего времени',bi:'Аналитика'};
 
 function vOffice(){
   const unread=DB.notes.length;
@@ -351,7 +351,7 @@ function vOffice(){
     <header class="top"><h1>${TITLES[S.screen]}</h1>${objScreens||S.screen==='stock'&&false?objSel():''}${objScreens?chip(O()):''}<span class="sp"></span>
       <button class="btn" data-a="bell" aria-label="Уведомления">${ic('bell')}${unread?`<b>${unread}</b>`:''}</button>
       ${isStaff()?`<button class="btn pri" data-a="newObj">${ic('plus')}Новый объект</button>`:''}</header>
-    <section class="content">${objScreens&&!O()?'<div class="empty">Нет доступных объектов</div>':({dash:vDash,passport:vPassport,estimate:vEstimate,gantt:vGantt,stock:vStock,portal:vPortal,bi:vBI})[S.screen]()}</section>
+    <section class="content">${objScreens&&!O()?'<div class="empty">Нет доступных объектов</div>':({dash:vDash,passport:vPassport,estimate:vEstimate,gantt:vGantt,stock:vStock,portal:vPortal,timesheet:vTimesheet,bi:vBI})[S.screen]()}</section>
   </div></div>`}
 
 /* --- Форма 1: дашборд --- */
@@ -495,25 +495,61 @@ function vPortal(){
     <div class="card"><h2>Фото по комнатам</h2>${rooms.map(r=>`<div class="hd" style="margin:8px 0 6px"><b>${esc(r)}</b></div><div class="photos">${o.photos.filter(x=>x.room===r).map(x=>`<div class="ph" style="--h:${x.h}">${x.file?`<a href="/api/files/${x.file}" target="_blank" rel="noopener"><img src="/api/files/${x.file}" alt="${esc(x.room)}" loading="lazy"></a>`:''}<em>${x.phase}</em><span>${fd(x.d)}</span></div>`).join('')}</div>`).join('')}</div>
     <div class="grid g2"><div class="card"><h2>Документы</h2><div class="docs" style="margin-bottom:10px">${o.docs.map(d=>`<a class="d" style="text-decoration:none;color:inherit" href="/api/files/${d.id}" target="_blank" rel="noopener">${ic('doc')}<span style="flex:1">${esc(d.title||'Документ')}</span></a>`).join('')}</div>${o.actSigned?`<div class="d" style="display:flex;gap:8px;align-items:center">${ic('check')}Акт выполненных работ подписан</div>`:`<p class="muted sm" style="margin:0 0 10px">Акт выполненных работ готов к подписанию по СМС-коду.</p><button class="btn pri" data-a="sign" ${isC?'':'disabled'}>Подписать акт</button>`}</div>
     <div class="card"><h2>Проблема с работами?</h2>${o.handed?`<p class="muted sm" style="margin:0 0 10px">Гарантия: 2 года на отделку, 5 лет на инженерные сети.</p>`:''}<button class="btn dng" data-a="claim">${ic('alert')}Сообщить о проблеме</button></div></div>
-    ${client?'':`<div class="card"><h2>Скрыто от клиента</h2><div class="sm muted">Себестоимость материалов, зарплаты рабочих и внутренние комментарии.</div><dl class="kv" style="margin-top:8px"><dt>Комментарий</dt><dd>${esc(o.notes||'')||'—'}</dd><dt>Себестоимость (≈)</dt><dd>${rub(total*COST[o.id])}</dd></dl></div>`}</div>`}
-const COST={1:.72,2:.78,3:.7,4:.66,5:.83,6:.7};
+    ${client?'':`<div class="card"><h2>Скрыто от клиента</h2><div class="sm muted">Себестоимость материалов, зарплаты рабочих и внутренние комментарии.</div><dl class="kv" style="margin-top:8px"><dt>Комментарий</dt><dd>${esc(o.notes||'')||'—'}</dd>${o.finance?`<dt>Учтённые прямые затраты</dt><dd>${o.finance.estimated?'≈ ':''}${rub(o.finance.cost)}</dd>`:''}</dl></div>`}</div>`}
+function vTimesheet(){
+  const shifts=DB.shifts;
+  const employees=Array.from(new Map(shifts.map(s=>[s.user,s.name])));
+  const rows=shifts.filter(s=>(!S.shiftUser||s.user===+S.shiftUser)&&(!S.shiftObject||s.property===+S.shiftObject)&&(!S.shiftDate||s.started.slice(0,7)===S.shiftDate));
+  const groups=new Map();
+  for(const s of rows){
+    const key=`${s.user}:${s.property}`;
+    if(!groups.has(key))groups.set(key,{name:s.name,property:s.property,seconds:0,open:0,outside:0});
+    const group=groups.get(key);
+    group.seconds+=s.seconds??0;
+    group.open+=Number(s.ended===null);
+    group.outside+=Number(s.outStart||s.outEnd);
+  }
+  const address=id=>esc(OBJ(id)?.addr||'—');
+  const hours=seconds=>(seconds/3600).toLocaleString('ru-RU',{maximumFractionDigits:2});
+  const geo=(distance,out)=>distance===null?'—':`${distance} м${out?' · вне зоны':''}`;
+  return `<div class="card"><div class="hd" style="flex-wrap:wrap;gap:12px">
+    <label class="sm">Месяц начала смены <input class="inp" type="month" data-c="shiftDate" value="${esc(S.shiftDate)}"></label>
+    <label class="sm">Сотрудник <select class="sel" data-c="shiftUser"><option value="">Все</option>${employees.map(([id,name])=>`<option value="${id}" ${id===+S.shiftUser?'selected':''}>${esc(name)}</option>`).join('')}</select></label>
+    <label class="sm">Объект <select class="sel" data-c="shiftObject"><option value="">Все</option>${DB.objs.map(o=>`<option value="${o.id}" ${o.id===+S.shiftObject?'selected':''}>${esc(short(o))}</option>`).join('')}</select></label></div></div>
+    ${rows.length?`<div class="card" style="margin-top:16px"><h2>Часы по сотрудникам и объектам</h2><div style="overflow:auto"><table class="tbl">
+    <thead><tr><th>Сотрудник</th><th>Объект</th><th>Часы</th><th>Открытые смены</th><th>Смены вне зоны</th></tr></thead>
+    <tbody>${Array.from(groups.values(),g=>`<tr><td>${esc(g.name)}</td><td>${address(g.property)}</td><td>${hours(g.seconds)}</td><td>${g.open}</td><td>${g.outside}</td></tr>`).join('')}</tbody></table></div></div>
+    <div class="card" style="margin-top:16px"><h2>Смены</h2><p class="sm muted">Порог геозоны — 200 м. Время указано по Москве.</p><div style="overflow:auto"><table class="tbl">
+    <thead><tr><th>Сотрудник</th><th>Объект</th><th>Начало</th><th>Окончание</th><th>Часы</th><th>ФОТ</th><th>Расстояние при начале</th><th>Расстояние при окончании</th></tr></thead>
+    <tbody>${rows.map(s=>`<tr><td>${esc(s.name)}</td><td>${address(s.property)}</td><td>${esc(s.started)}</td><td>${s.ended?esc(s.ended):'Смена открыта'}</td><td>${s.seconds===null?'—':hours(s.seconds)}</td><td>${s.labor===null?'—':(s.estimated?'≈ ':'')+rub(s.labor)}</td><td>${geo(s.startDistance,s.outStart)}</td><td>${geo(s.endDistance,s.outEnd)}</td></tr>`).join('')}</tbody></table></div></div>`:'<div class="empty">Нет смен за выбранный период</div>'}`;
+}
+
+function vProfitTable(){
+  const rows=DB.objs.filter(o=>o.finance);
+  const amount=n=>n===null?'—':rub(n);
+  return `<div class="card"><h2>Прибыли и убытки по объектам</h2>
+    <p class="muted sm">За всё время. Результат по оплатам — полученные платежи за вычетом списанных материалов и ФОТ завершённых смен.</p>
+    ${rows.length?`<div style="overflow:auto"><table class="tbl"><thead><tr><th>Объект</th><th>Получено</th><th>Материалы</th><th>ФОТ</th><th>Результат по оплатам</th><th>Маржа по оплатам</th><th>Готовность</th><th>Прогноз затрат</th><th>Прогноз прибыли</th></tr></thead><tbody>${rows.map(o=>{
+      const f=o.finance;
+      return `<tr><td>${esc(short(o))}${f.incomplete?'<div class="sm muted">Есть списания без цены</div>':f.estimated?'<div class="sm muted">Часть затрат оценена</div>':''}</td><td>${rub(f.paid)}</td><td>${rub(f.materials)}</td><td>${rub(f.labor)}</td><td>${amount(f.result)}</td><td>${f.margin===null?'—':num(f.margin)+'%'}</td><td>${num(f.readiness)}%</td><td>${amount(f.projectedCost)}</td><td>${amount(f.projectedResult)}</td></tr>`;
+    }).join('')}</tbody></table></div>`:'<div class="empty">Нет доступных объектов</div>'}
+    <p class="muted sm">Прогноз затрат экстраполирует учтённые прямые затраты по готовности. Прогноз прибыли учитывает сумму действующей сметы.</p></div>`;
+}
 
 /* --- Форма 7: аналитика --- */
 function vBI(){
   const f=[1,3,12][S.bi==='q'?1:S.bi==='y'?2:0];
-  const rows=DB.objs.map(o=>({o,m:Math.round((1-COST[o.id])*100)})).sort((a,b)=>b.m-a.m);
   const reasons=[['Поставщики',44],['Бригады',31],['Погода и вода/сушка',14],['Заказчик',11]];
   const funnel=[['Заявки',52*f],['Замеры',38*f],['Договоры',24*f]];
-  const rev=DB.objs.reduce((a,o)=>a+paidSum(o),0)*f;
   const works=[['Штукатурка стен',34],['Покраска стен',31],['Укладка плитки',29],['Электрика',24],['Ламинат',22]];
-  return`<div class="hd" style="margin-bottom:16px"><label class="muted sm">Период <select class="sel" data-c="bi">${[['m','Месяц'],['q','Квартал'],['y','Год']].map(([k,v])=>`<option value="${k}" ${(S.bi==='q'||S.bi==='y'?S.bi:'m')===k?'selected':''}>${v}</option>`).join('')}</select></label></div>
-  <div class="grid g4"><div class="card kpi"><span class="muted">Выручка</span><div class="v">${rub(rev)}</div></div><div class="card kpi"><span class="muted">Конверсия лид → договор</span><div class="v">${Math.round(funnel[2][1]/funnel[0][1]*100)}%</div></div>
-  <div class="card kpi bad"><span class="muted">Средняя задержка сдачи</span><div class="v">3,4 дн.</div></div><div class="card kpi"><span class="muted">Средняя маржа</span><div class="v">${Math.round(rows.reduce((a,r)=>a+r.m,0)/rows.length)}%</div></div></div>
-  <div class="grid g2" style="margin-top:16px"><div class="card"><h2>Маржинальность по объектам</h2>${rows.map(r=>`<div class="hb"><span class="sm">${esc(short(r.o))}</span><div class="t"><i style="width:${r.m*3}%"></i></div><b class="right">${r.m}%</b></div>`).join('')}</div>
+  return`${vProfitTable()}<details class="card" style="margin-top:16px"><summary>Демонстрационные показатели</summary><div class="hd" style="margin:16px 0"><label class="muted sm">Период <select class="sel" data-c="bi">${[['m','Месяц'],['q','Квартал'],['y','Год']].map(([k,v])=>`<option value="${k}" ${(S.bi==='q'||S.bi==='y'?S.bi:'m')===k?'selected':''}>${v}</option>`).join('')}</select></label></div>
+  <div class="grid g2"><div class="card kpi"><span class="muted">Конверсия лид → договор</span><div class="v">${Math.round(funnel[2][1]/funnel[0][1]*100)}%</div></div>
+  <div class="card kpi bad"><span class="muted">Средняя задержка сдачи</span><div class="v">3,4 дн.</div></div></div>
+  <div class="grid g2" style="margin-top:16px">
   <div class="card"><h2>Причины задержек</h2>${reasons.map(r=>`<div class="hb"><span class="sm">${r[0]}</span><div class="t"><i style="width:${r[1]*2}%;background:var(--rough)"></i></div><b class="right">${r[1]}%</b></div>`).join('')}</div>
   <div class="card"><h2>Конверсия</h2>${funnel.map((r,i)=>`<div class="hb"><span class="sm">${r[0]}</span><div class="t"><i style="width:${r[1]/funnel[0][1]*100}%;background:var(--finish)"></i></div><b class="right">${r[1]}</b></div>`).join('')}</div>
   <div class="card"><h2>Самые маржинальные работы</h2>${works.map(r=>`<div class="hb"><span class="sm">${r[0]}</span><div class="t"><i style="width:${r[1]*2.5}%;background:var(--done)"></i></div><b class="right">${r[1]}%</b></div>`).join('')}</div></div>
-  <p class="muted sm">Маржа по объектам считается от сметы и условной себестоимости; остальные показатели — демонстрационные данные.</p>`}
+  </details>`}
 /* ===== вход ===== */
 const L={tab:'staff',err:'',busy:false};let HINT={};
 const DEMO_STAFF=[['orlov','Менеджер'],['lebedeva','Менеджер'],['sidorov','Сметчик'],['melnikova','Бухгалтер'],['tikhonov','Снабженец'],['kovalev','Директор'],['gromov','Прораб']];
@@ -587,7 +623,7 @@ let VER=null;
 const HDR={'Content-Type':'application/json','X-RK':'1'};
 function applyState(s){
   const [y,m,d]=s.today.split('-').map(Number);TODAY=new Date(y,m-1,d);
-  DB.objs=s.objs;DB.tx=s.tx;DB.notes=s.notes;DB.cart=s.cart;DB.po=s.po;ST.central=s.ST.central;ST.obj=s.ST.obj;ST.transit=s.ST.transit;
+  DB.objs=s.objs;DB.tx=s.tx;DB.notes=s.notes;DB.cart=s.cart;DB.po=s.po;DB.shifts=s.shifts||[];ST.central=s.ST.central;ST.obj=s.ST.obj;ST.transit=s.ST.transit;
   ITEMS=s.items;SUPP=s.suppliers;ME=s.me;ROLE=s.me.role;VER=s.version;
   if(!DB.objs.find(o=>o.id===S.objId))S.objId=(DB.objs[0]||{id:0}).id;
   if(!DB.objs.find(o=>o.id===M.objId))M.objId=S.objId;
@@ -718,6 +754,7 @@ document.addEventListener('change',async e=>{
   const c=e.target.dataset.c;if(!c)return;const v=e.target.value,o=O();
   if(c==='gps'){M.useGps=e.target.checked}
   else if(c==='fmgr')S.fmgr=v;else if(c==='fst')S.fst=v;else if(c==='q')S.q=v;else if(c==='bi')S.bi=v;
+  else if(c==='shiftUser'||c==='shiftObject'||c==='shiftDate')S[c]=v;
   else if(c==='obj')S.objId=+v;
   else if(c==='area')await op('property.setArea',{property:o.id,area:v});
   else if(c==='qty')await op('estimate.line.update',{id:+e.target.dataset.l,qty:v});

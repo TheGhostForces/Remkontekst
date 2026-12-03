@@ -4,7 +4,55 @@ const { pool } = require('./db');
 const q = (s, p) => pool.query(s, p).then(r => r.rows);
 const U = s => { const [y, m, d] = String(s).split('-').map(Number); return Date.UTC(y, m - 1, d); };
 const by = (rows, key) => rows.reduce((m, r) => ((m[r[key]] = m[r[key]] || []).push(r), m), {});
+const { GEOZONE_M } = require('./model');
 const OFFICE = ['director', 'manager', 'estimator', 'accountant', 'buyer'];
+
+async function loadShifts(ids) {
+  const rows = await q(`SELECT s.id, s.property_id, s.user_id, u.full_name,
+    to_char(s.started_at, 'YYYY-MM-DD HH24:MI') started, to_char(s.ended_at, 'YYYY-MM-DD HH24:MI') ended,
+    extract(epoch FROM s.ended_at-s.started_at) seconds,
+    coalesce(s.hourly_rate_at_start, u.hourly_rate) rate,
+    round(extract(epoch FROM s.ended_at-s.started_at) * coalesce(s.hourly_rate_at_start, u.hourly_rate) / 3600, 2) labor,
+    s.hourly_rate_at_start IS NULL estimated, s.start_dist_m, s.end_dist_m
+    FROM shifts s JOIN users u ON u.id=s.user_id
+    WHERE s.property_id=ANY($1) ORDER BY s.started_at DESC, s.id DESC`, [ids]);
+  return rows.map(s => ({
+    id: s.id, property: s.property_id, user: s.user_id, name: s.full_name, started: s.started, ended: s.ended,
+    seconds: s.seconds === null ? null : +s.seconds, rate: +s.rate, labor: s.labor === null ? null : +s.labor,
+    estimated: s.estimated, startDistance: s.start_dist_m, endDistance: s.end_dist_m,
+    outStart: s.start_dist_m > GEOZONE_M, outEnd: s.end_dist_m > GEOZONE_M,
+  }));
+}
+
+function summarizeFinance(o, estimate, payments, material, shifts) {
+  const cents = (rows, key) => rows.reduce((sum, row) => sum + Math.round((+row[key] || 0) * 100), 0);
+  const closed = shifts.filter(s => s.ended !== null);
+  const paidCents = cents(payments.filter(p => p.status === 'paid'), 'amount');
+  const laborCents = cents(closed, 'labor');
+  const materialCents = Math.round((+material?.cost || 0) * 100);
+  const costCents = laborCents + materialCents;
+  const incomplete = Boolean(material?.incomplete);
+  const resultCents = incomplete ? null : paidCents - costCents;
+  const duration = o.tasks.reduce((sum, t) => sum + t.dur, 0);
+  const completed = o.tasks.reduce((sum, t) => {
+    if (t.status === 'done') return sum + t.dur;
+    if (t.status !== 'work' || !t.cl.length) return sum;
+    return sum + t.dur * t.cl.filter(c => c.done).length / t.cl.length;
+  }, 0);
+  const readiness = o.handed ? 1 : duration ? completed / duration : 0;
+  const projectedCents = incomplete || readiness === 0 || (readiness < 1 && costCents === 0)
+    ? null : Math.round(costCents / readiness);
+  const budgetCents = Math.round((+estimate?.total_amount || 0) * 100);
+  return {
+    paid: paidCents / 100, materials: materialCents / 100, labor: laborCents / 100, cost: costCents / 100,
+    result: resultCents === null ? null : resultCents / 100,
+    margin: resultCents === null || !paidCents ? null : 100 * resultCents / paidCents,
+    readiness: readiness * 100,
+    projectedCost: projectedCents === null ? null : projectedCents / 100,
+    projectedResult: projectedCents === null || !estimate ? null : (budgetCents - projectedCents) / 100,
+    estimated: Boolean(material?.estimated || closed.some(s => s.estimated)), incomplete,
+  };
+}
 
 async function loadState(scope) {
   const today = (await q("SELECT to_char(current_date,'YYYY-MM-DD') d"))[0].d;
@@ -19,7 +67,8 @@ async function loadState(scope) {
     WHERE ${where} ORDER BY p.id`, par);
   const ids = props.map(p => p.id);
   const poRoles = ['director', 'manager', 'accountant', 'buyer'].includes(scope.role);
-  const [tasks, deps, reps, ests, lines, pays, photos, tl, claims, crs, docs, tx, notes, cart, pos, inv, items, sups, ver, open, todaySec, me] = await Promise.all([
+  const canReadFinance = ['director', 'manager', 'accountant'].includes(scope.role);
+  const [tasks, deps, reps, ests, lines, pays, photos, tl, claims, crs, docs, tx, notes, cart, pos, inv, items, sups, ver, open, todaySec, shifts, materialCosts] = await Promise.all([
     q('SELECT t.*, u.full_name owner FROM tasks t LEFT JOIN users u ON u.id=t.assignee_id WHERE t.property_id=ANY($1) ORDER BY t.id', [ids]),
     q('SELECT d.task_id, t.stage_key FROM task_dependencies d JOIN tasks t ON t.id=d.depends_on_id WHERE t.property_id=ANY($1) ORDER BY d.depends_on_id', [ids]),
     q('SELECT r.task_id, r.checklist_data FROM daily_reports r JOIN tasks t ON t.id=r.task_id WHERE t.property_id=ANY($1)', [ids]),
@@ -42,12 +91,20 @@ async function loadState(scope) {
     q("SELECT value FROM app_meta WHERE key='version'"),
     scope.uid ? q("SELECT property_id, extract(epoch from now()-started_at)::int sec FROM shifts WHERE user_id=$1 AND ended_at IS NULL", [scope.uid]) : [],
     scope.uid ? q("SELECT COALESCE(sum(extract(epoch from ended_at-started_at)),0)::int s FROM shifts WHERE user_id=$1 AND ended_at IS NOT NULL AND started_at::date=current_date", [scope.uid]) : [{ s: 0 }],
-    [scope],
+    canReadFinance ? loadShifts(ids) : [],
+    canReadFinance ? q(`SELECT t.property_id, round(sum(-t.quantity * coalesce(t.unit_cost_at_writeoff, i.avg_purchase_price)), 2) cost,
+      bool_or(t.unit_cost_at_writeoff IS NULL) estimated,
+      bool_or(coalesce(t.unit_cost_at_writeoff, i.avg_purchase_price) IS NULL) incomplete
+      FROM transactions t JOIN items i ON i.id=t.item_id
+      WHERE t.property_id=ANY($1) AND t.op_type IN ('writeoff_auto','writeoff_manual') AND t.quantity < 0
+      GROUP BY t.property_id`, [ids]) : [],
   ]);
   const depBy = by(deps, 'task_id'), repBy = by(reps, 'task_id');
   const T = by(tasks, 'property_id'), E = by(ests, 'property_id'), L = by(lines, 'property_id');
   const P = by(pays, 'property_id'), PH = by(photos, 'property_id'), TL = by(tl, 'property_id');
   const CL = by(claims, 'property_id'), CR = Object.fromEntries(crs.map(r => [r.property_id, r])), DC = by(docs, 'property_id');
+  const shiftsByProperty = by(shifts, 'property');
+  const materialsByProperty = Object.fromEntries(materialCosts.map(row => [row.property_id, row]));
   const objs = props.map(p => {
     const active = (E[p.id] || []).find(e => e.status === 'active');
     const o = {
@@ -70,6 +127,9 @@ async function loadState(scope) {
       claims: (CL[p.id] || []).map(c => ({ id: c.id, text: c.claim_text, status: c.status, t0: +c.created_ms, react: c.reaction_time, reactMs: c.reaction_ms == null ? null : +c.reaction_ms })),
       cr: CR[p.id] ? { status: CR[p.id].status, line: CR[p.id].line_id, qty: +CR[p.id].qty, text: CR[p.id].request_text, opts: CR[p.id].options } : null,
     };
+    if (canReadFinance) {
+      o.finance = summarizeFinance(o, active, P[p.id] || [], materialsByProperty[p.id], shiftsByProperty[p.id] || []);
+    }
     if (isClient) { delete o.notes; delete o.keys; o.tl = o.tl.map(e => ({ d: e.d, h: e.h, who: e.who, txt: e.txt })); o.est.forEach(l => delete l.crew); o.tasks.forEach(t => delete t.owner); delete o.foreman; }
     return o;
   });
@@ -82,6 +142,7 @@ async function loadState(scope) {
   const sh = open[0];
   return {
     today, version: ver[0] ? ver[0].value : '0', objs, ST,
+    ...(canReadFinance ? { shifts } : {}),
     me: { id: scope.uid || null, name: scope.name, role: scope.role, pid: scope.pid || null,
       shift: sh ? { property: sh.property_id, sec: sh.sec } : null, todaySec: todaySec[0].s },
     items: items.map(i => ({ id: i.id, n: i.name, sku: i.sku, unit: i.unit, sup: i.sup, min: +i.min_stock, price: +i.sale_price })),

@@ -67,17 +67,6 @@ h1{font-size:22px}h2{font-size:16px}h3{font-size:14px}
 .list{display:flex;flex-direction:column;gap:8px;max-height:560px;overflow:auto;margin-top:10px}
 .li{border:1px solid var(--line);border-radius:10px;padding:10px 12px;background:var(--card);text-align:left;display:flex;flex-direction:column;gap:6px;width:100%}
 .li:hover{border-color:var(--acc)}
-.map{position:relative;height:560px;border-radius:var(--r);overflow:hidden;border:1px solid var(--line);background:
-linear-gradient(var(--line) 1px,transparent 1px) 0 0/40px 40px,linear-gradient(90deg,var(--line) 1px,transparent 1px) 0 0/40px 40px,var(--card)}
-.map svg{position:absolute;inset:0;width:100%;height:100%}
-.map .river{fill:none;stroke:color-mix(in srgb,var(--finish) 35%,transparent);stroke-width:26;vector-effect:non-scaling-stroke}
-.map .road{fill:none;stroke:var(--line);stroke-width:7;vector-effect:non-scaling-stroke}
-.map .road.m{stroke:color-mix(in srgb,var(--mute) 35%,transparent);stroke-width:3}
-.pin{position:absolute;transform:translate(-9px,-9px);border:0;background:none;display:flex;align-items:center;gap:6px;padding:0}
-.pin i{width:18px;height:18px;border-radius:50%;background:var(--c);border:3px solid var(--card);box-shadow:0 0 0 1.5px var(--c)}
-.pin span{background:var(--card);border:1px solid var(--line);border-radius:7px;padding:2px 8px;font-size:12px;font-weight:600;white-space:nowrap}
-.pin.s-alarm i{animation:pulse 1.6s ease-out infinite}
-@keyframes pulse{0%{box-shadow:0 0 0 1.5px var(--c),0 0 0 0 color-mix(in srgb,var(--c) 55%,transparent)}100%{box-shadow:0 0 0 1.5px var(--c),0 0 0 16px transparent}}
 .legend{display:flex;gap:14px;flex-wrap:wrap;font-size:12.5px;color:var(--mute)}
 .legend span{display:flex;align-items:center;gap:6px}.legend i{width:9px;height:9px;border-radius:50%;background:var(--c)}
 .funnel{display:grid;grid-template-columns:repeat(5,minmax(150px,1fr));gap:10px;overflow:auto;min-height:560px}
@@ -196,11 +185,15 @@ linear-gradient(var(--line) 1px,transparent 1px) 0 0/40px 40px,linear-gradient(9
 <link rel="manifest" href="/manifest.webmanifest">
 <link rel="apple-touch-icon" href="/icons/proplus-192.png">
 <meta name="theme-color" content="#172a36">
+<link rel="stylesheet" href="/vendor/leaflet/leaflet.css">
+<link rel="stylesheet" href="/dashboard.css">
 </head>
 <body>
 <div id="app" class="app"></div>
 <div id="modal"></div>
 <div id="toast"></div>
+<script src="/vendor/leaflet/leaflet.js"></script>
+<script src="/dashboard.js"></script>
 <script src="/offline.js"></script>
 <script src="/settings.js"></script>
 <script src="/timeline.js"></script>
@@ -276,7 +269,7 @@ const overdue=o=>{const m=sched(o);return o.tasks.filter(t=>t.status!=='done'&&m
 const paidSum=o=>o.pay.filter(p=>p.paid).reduce((a,p)=>a+p.pct/100*tot(o),0);
 const debtOf=o=>o.pay.filter(p=>!p.paid&&p.due<0).reduce((a,p)=>a+p.pct/100*tot(o),0);
 /* ===== состояние интерфейса ===== */
-const S={mode:'office',screen:'dash',objId:1,dash:'map',fmgr:'',fst:'',q:'',portal:'office',bi:1,ptab:'До',shiftUser:'',shiftObject:'',shiftDate:''};
+const S={mode:'office',screen:'dash',objId:1,dash:'map',...dashboardFilterDefaults,mapFocus:null,portal:'office',bi:1,ptab:'До',shiftUser:'',shiftObject:'',shiftDate:''};
 const M={screen:'feed',objId:1,taskK:null,shift:null,prev:0,loc:'obj',useGps:false,out:false};
 const O=()=>OBJ(S.objId);
 /* ===== офис: общие блоки ===== */
@@ -309,35 +302,6 @@ function vOffice(){
   </div></div>`}
 
 /* --- Форма 1: дашборд --- */
-function vDash(){
-  const L=DB.objs.filter(o=>(!S.fmgr||o.mgr===S.fmgr)&&(!S.fst||stat(o)===S.fst)&&(!S.q||(o.addr+o.client).toLowerCase().includes(S.q.toLowerCase())));
-  const od=DB.objs.reduce((a,o)=>a+overdue(o).length,0);
-  const rev=DB.objs.reduce((a,o)=>a+paidSum(o),0);
-  const bought=DB.po.reduce((a,p)=>a+p.sum,0);
-  const debt=DB.objs.reduce((a,o)=>a+debtOf(o),0);
-  const map=`<div class="map" role="group" aria-label="Карта объектов">
-    <svg viewBox="0 0 100 62" preserveAspectRatio="none" aria-hidden="true"><path class="river" d="M-2 46 C 18 38, 32 58, 56 50 S 90 34, 102 42"/>
-      <path class="road m" d="M0 20 L100 24"/><path class="road m" d="M30 0 L36 62"/><path class="road" d="M0 40 L100 36"/><path class="road" d="M70 0 L66 62"/><path class="road" d="M0 8 L60 10 L100 2"/></svg>
-    ${L.map(o=>`<button class="pin s-${stat(o)}" style="left:${o.x}%;top:${o.y}%" data-a="openObj" data-id="${o.id}"><i></i><span>${esc(short(o))}</span></button>`).join('')}
-  </div>`;
-  const fun=`<div class="funnel">${FUN.map(f=>`<div class="col" data-drop="${f}"><h3>${f}<span class="muted">${L.filter(o=>o.funnel===f).length}</span></h3>
-    ${L.filter(o=>o.funnel===f).map(o=>`<div class="kc" draggable="true" data-drag="${o.id}"><b>${esc(short(o))}</b><span class="muted sm">${esc(o.client)}</span>${ribbon(o)}<div class="hd">${chip(o)}<span class="sp"></span><button class="btn sm" data-a="openObj" data-id="${o.id}">Открыть</button></div></div>`).join('')||'<div class="empty sm">Перетащите карточку</div>'}</div>`).join('')}</div>`;
-  return`<div class="grid g4">
-    <div class="card kpi"><span class="muted">Оплачено клиентами</span><div class="v">${rub(rev)}</div></div>
-    <div class="card kpi ${od?'bad':''}"><span class="muted">Просроченных задач</span><div class="v">${od}</div></div>
-    <div class="card kpi"><span class="muted">Закуплено материалов</span><div class="v">${rub(bought)}</div></div>
-    <div class="card kpi ${debt?'bad':''}"><span class="muted">Дебиторская задолженность</span><div class="v">${rub(debt)}</div></div></div>
-  <div class="dash">
-    <div class="card"><div class="hd"><h2>Адреса</h2><span class="sp"></span><span class="muted sm">${L.length} из ${DB.objs.length}</span></div>
-      <div class="grid" style="gap:8px"><input class="inp" data-c="q" placeholder="Адрес или клиент" value="${esc(S.q)}" aria-label="Поиск">
-      <select class="sel" data-c="fmgr" aria-label="Менеджер"><option value="">Все менеджеры</option>${Array.from(new Set(DB.objs.map(o=>o.mgr).filter(Boolean))).map(m=>`<option ${S.fmgr===m?'selected':''}>${esc(m)}</option>`).join('')}</select>
-      <select class="sel" data-c="fst" aria-label="Статус"><option value="">Все статусы</option>${Object.entries(STN).map(([k,v])=>`<option value="${k}" ${S.fst===k?'selected':''}>${v}</option>`).join('')}</select></div>
-      <div class="list">${L.map(o=>`<button class="li" data-a="openObj" data-id="${o.id}"><div class="hd"><b>${esc(short(o))}</b><span class="sp"></span>${chip(o)}</div><span class="muted sm">${esc(o.client)} · ${esc(o.mgr)}</span>${ribbon(o)}</button>`).join('')||'<div class="empty">Ничего не найдено. Сбросьте фильтры.</div>'}</div></div>
-    <div class="card"><div class="hd"><div class="legend">${Object.entries(STN).map(([k,v])=>`<span class="s-${k}"><i></i>${v}</span>`).join('')}</div><span class="sp"></span>
-      <div class="seg2" style="background:var(--bg)"><button class="${S.dash==='map'?'on':''}" data-a="dm" data-v="map" style="color:var(--ink)">Карта</button><button class="${S.dash==='funnel'?'on':''}" data-a="dm" data-v="funnel" style="color:${S.dash==='funnel'?'#14202A':'var(--ink)'}">Воронка</button></div></div>
-      <div style="margin-top:12px">${S.dash==='map'?map:fun}</div></div>
-  </div>`}
-
 /* --- Форма 2: паспорт --- */
 function vPassport(){
   const o=O(),m=sched(o),p=prog(o),end=m._end,late=end>o.due&&!o.handed,total=tot(o);
@@ -351,10 +315,13 @@ function vPassport(){
   <div class="hero">
     <div class="card"><div class="hd"><h2 style="font-size:20px">${esc(o.addr)}</h2><span class="sp"></span>${chip(o)}</div>
       <dl class="kv"><dt>Клиент</dt><dd>${esc(o.client)}</dd><dt>Телефон</dt><dd>${esc(o.phone)}</dd><dt>Почта</dt><dd>${esc(o.email)}</dd><dt>Менеджер</dt><dd>${esc(o.mgr)}</dd><dt>Прораб</dt><dd>${esc(o.foreman)}</dd>
+      <dt>Тип · район</dt><dd>${esc(o.type||'—')} · ${esc(o.district||'—')}</dd>
+      <dt>Точка на карте</dt><dd>${hasMapPoint(o)?`${o.lat}, ${o.lng}`:'Не подтверждена'}</dd>
       <dt>Кадастровый №</dt><dd>${o.cadastre}</dd><dt>Ключи</dt><dd>${esc(o.keys)}</dd><dt>Договор</dt><dd>${o.contract}</dd>
       <dt>Площадь</dt><dd>${canEst()?`<input class="inp num" type="number" min="5" step="0.5" data-c="area" value="${o.area}" aria-label="Площадь, м²"> м² <span class="muted sm">— смета пересчитается</span>`:o.area+' м²'}</dd></dl>
       <div class="hd" style="margin-top:14px;flex-wrap:wrap"><a class="btn pri" href="tel:${o.phone.replace(/[^+\d]/g,'')}">${ic('phone')}Позвонить клиенту</a>
       <button class="btn" data-a="nav" data-s="estimate">Смета</button><button class="btn" data-a="nav" data-s="gantt">График</button><button class="btn" data-a="nav" data-s="stock">Склад</button>
+      ${isStaff()?'<button class="btn" data-a="editLocation">Район и точка</button>':''}
       ${isStaff()&&!o.handover?`<button class="btn ok" data-a="handover" ${allDone?'':'disabled title="Закройте все этапы"'}>${o.handed?'Выпустить документы':'Сдать объект'}</button>`:''}</div></div>
     <div class="card"><h2>Статус и сроки</h2><div class="hd" style="align-items:flex-end"><div class="big">${p}%</div><div class="muted" style="padding-bottom:6px">готовность</div></div>
       <div style="margin:14px 0">${ribbon(o)}</div>
@@ -540,18 +507,18 @@ function mStock(){const o=MO();const b=ST.obj[o.id]||{};
   ${ITEMS.filter(i=>b[i.id]!==undefined).map(i=>`<div class="mcard"><div class="hd"><div style="flex:1"><b>${esc(i.n)}</b><div class="muted sm">Остаток: <b style="color:${b[i.id]?'var(--ink)':'var(--alarm)'}">${num(b[i.id])} ${esc(i.unit)}</b></div></div>
     <button class="btn" data-a="wo" data-id="${i.id}" ${b[i.id]?'':'disabled'} aria-label="Списать единицу">−1</button><button class="btn" data-a="woAll" data-id="${i.id}" ${b[i.id]?'':'disabled'}>Списать всё</button></div></div>`).join('')||'<div class="empty">На этом объекте материалов пока нет.</div>'}
   <button class="mbtn" data-a="scan">${ic('scan',22)} Инвентаризация</button>`}
-function mTimer(){const o=MO();const on=!!M.shift;
+function mTimer(){const o=M.shift?OBJ(M.shift.objId)||MO():MO();const on=!!M.shift;
   return`<div class="ptitle"><h1>Смена</h1></div><div class="muted sm">${esc(short(o))} · геозона 200 м</div>
-  <button class="shift ${on?'on':''}" data-a="shiftBtn">${on?'ЗАКОНЧИТЬ РАБОТУ':'НАЧАТЬ РАБОТУ'}</button>
+  <button class="shift ${on?'on':''}" data-a="shiftBtn" ${!on&&o.locationSource==='unverified'?'disabled':''}>${on?'ЗАКОНЧИТЬ РАБОТУ':'НАЧАТЬ РАБОТУ'}</button>
   <div style="text-align:center">Сегодня отработано: <b id="wt" style="font-size:20px">${hms(shiftSec())}</b></div>
-  <div class="mcard"><label class="hd sm"><input type="checkbox" data-c="gps" ${M.useGps?'checked':''}> Определять место по GPS телефона</label>
-  ${M.useGps?'<div class="muted sm">Координаты берутся с устройства и сверяются с адресом объекта.</div>':`<span class="sm muted">Демо-режим: подставляем координаты вместо GPS (адреса в данных вымышленные)</span><div class="hd"><button class="btn ${M.loc==='obj'?'pri':''}" data-a="loc" data-v="obj">На объекте</button><button class="btn ${M.loc==='away'?'pri':''}" data-a="loc" data-v="away">В другом районе</button></div>`}</div>
+  ${o.locationSource==='demo'?`<div class="mcard"><label class="hd sm"><input type="checkbox" data-c="gps" ${M.useGps?'checked':''}> Определять место по GPS телефона</label>
+  ${M.useGps?'<div class="muted sm">Координаты берутся с устройства и сверяются с адресом объекта.</div>':`<span class="sm muted">Демо-режим: подставляем координаты вместо GPS (адреса в данных вымышленные)</span><div class="hd"><button class="btn ${M.loc==='obj'?'pri':''}" data-a="loc" data-v="obj">На объекте</button><button class="btn ${M.loc==='away'?'pri':''}" data-a="loc" data-v="away">В другом районе</button></div>`}</div>`:o.locationSource==='unverified'&&!on?'<div class="mcard sm">Попросите менеджера указать точку объекта в паспорте.</div>':'<div class="mcard sm">При отметке смены приложение проверит геопозицию устройства.</div>'}
   ${on&&M.out?`<div class="banner warn" style="margin:0"><div class="sm">Смена начата вне геозоны ${esc(short(o))}. Руководство уведомлено.</div></div>`:''}
   <button class="mbtn dng" data-a="sos">SOS / Авария</button>`}
 
 /* ===== окна и уведомления ===== */
 function toast(m,err){const t=document.createElement('div');t.className='tst'+(err?' err':'');t.textContent=m;$('#toast').append(t);setTimeout(()=>t.remove(),3600)}
-function modal(h){$('#modal').innerHTML=h?`<div class="ov" data-a="ov"><div class="mod" role="dialog" aria-modal="true">${h}</div></div>`:''}
+function modal(h){LocationMap.closePicker();$('#modal').innerHTML=h?`<div class="ov" data-a="ov"><div class="mod" role="dialog" aria-modal="true">${h}</div></div>`:''}
 const closeBtn=`<button class="btn" data-a="close">Закрыть</button>`;
 
 /* ===== связь с сервером ===== */
@@ -560,7 +527,7 @@ let FIELD_STATE=null,FIELD_QUEUE=[],FIELD_SYNC=false,FIELD_DISCONNECTED=false,FI
 const HDR={'Content-Type':'application/json','X-RK':'1'};
 function applyState(s){
   const [y,m,d]=s.today.split('-').map(Number);TODAY=new Date(y,m-1,d);
-  DB.objs=s.objs;DB.tx=s.tx;DB.notes=s.notes;DB.cart=s.cart;DB.po=s.po;DB.shifts=s.shifts||[];DB.templates=s.templates||[];DB.roster=s.roster||[];ST.central=s.ST.central;ST.obj=s.ST.obj;ST.transit=s.ST.transit;
+  DB.objs=s.objs;DB.tx=s.tx;DB.notes=s.notes;DB.cart=s.cart;DB.po=s.po;DB.shifts=s.shifts||[];DB.mapConfig=s.mapConfig||null;DB.templates=s.templates||[];DB.roster=s.roster||[];ST.central=s.ST.central;ST.obj=s.ST.obj;ST.transit=s.ST.transit;
   ITEMS=s.items;SUPP=s.suppliers;ME=s.me;ROLE=s.me.role;VER=s.version;
   if(!DB.objs.find(o=>o.id===S.objId))S.objId=(DB.objs[0]||{id:0}).id;
   if(!DB.objs.find(o=>o.id===M.objId))M.objId=S.objId;
@@ -697,9 +664,21 @@ async function upload(blob,params){
   const r=await fetch('/api/files?'+new URLSearchParams(params),{method:'POST',headers:{'X-RK':'1','Content-Type':blob.type||'application/octet-stream'},body:blob});
   const j=await r.json().catch(()=>({}));if(!r.ok)throw new Error(j.error||'Не удалось загрузить файл');return j.id}
 const demoPos=o=>M.loc==='away'?{lat:o.lat+.0126,lng:o.lng+.0126}:{lat:o.lat+.0004,lng:o.lng+.0004};
-function getPos(o){return new Promise(res=>{
-  if(M.useGps&&navigator.geolocation)navigator.geolocation.getCurrentPosition(p=>res({lat:p.coords.latitude,lng:p.coords.longitude}),()=>{toast('GPS недоступен, берём демо-координаты',1);res(demoPos(o))},{timeout:8000,enableHighAccuracy:true});
-  else res(demoPos(o))})}
+function getPos(o,quiet=false){
+  if(o.locationSource==='demo'&&!M.useGps)return Promise.resolve(demoPos(o));
+  return new Promise(resolve=>{
+    const finish=point=>{
+      clearTimeout(timer);
+      if(!settled&&!point&&!quiet)toast('Не удалось получить геопозицию. Проверьте разрешение на GPS.',1);
+      settled=true;resolve(point);
+    };
+    let settled=false;
+    const timer=setTimeout(()=>finish(null),5500);
+    if(!navigator.geolocation){finish(null);return}
+    navigator.geolocation.getCurrentPosition(p=>finish({lat:p.coords.latitude,lng:p.coords.longitude}),()=>finish(null),
+      {timeout:5000,enableHighAccuracy:true});
+  });
+}
 
 /* ===== отрисовка ===== */
 function render(){
@@ -709,6 +688,11 @@ function render(){
   $('#app').innerHTML=`<div class="modebar"><div class="brand"><span class="logo">${ic('home',15)}</span>РемКонтекст</div>${ME?`<span class="who">${esc(ME.name)} · ${ROLE_RU[ROLE]}</span><button class="btn sm" style="background:none;color:#fff;border-color:rgba(255,255,255,.3)" data-a="logout">Выйти</button>`:''}</div>${body}`;
   if($('.content'))$('.content').scrollTop=y;
   if($('.gscroll'))$('.gscroll').scrollLeft=ganttScroll;
+  const mapHost=$('#dash-map-host');
+  if(mapHost){
+    LocationMap.mount(mapHost,dashboardObjects(),DB.mapConfig,NAVROLE[ROLE].includes('passport'));
+    if(S.mapFocus!==null){LocationMap.focus(S.mapFocus);S.mapFocus=null;}
+  }else if(!ME)LocationMap.clear();
 }
 
 /* ===== действия ===== */
@@ -726,6 +710,17 @@ async function act(a,d){
     S.screen=d.s;break;
   case'openObj':if(!NAVROLE[ROLE].includes('passport')){toast('Паспорт объекта вам недоступен');return}S.objId=+d.id;S.screen='passport';break;
   case'dm':S.dash=d.v;break;
+  case'dashReset':Object.assign(S,dashboardFilterDefaults);break;
+  case'dashFit':LocationMap.fit();return;
+  case'dashFocus':S.dash='map';S.mapFocus=+d.id;break;
+  case'editLocation':modal(`<h2>Район и точка объекта</h2>${locationFields(o)}<div class="acts">${closeBtn}<button class="btn pri" data-a="saveLocation">Сохранить</button></div>`);return;
+  case'locationPicker':{
+    const area=$('#location-picker'),button=$('[data-a="locationPicker"]');
+    area.hidden=!area.hidden;button.setAttribute('aria-expanded',String(!area.hidden));
+    if(area.hidden)LocationMap.closePicker();
+    else LocationMap.openPicker($('#location-map-host'),DB.mapConfig,$('#location-lat'),$('#location-lng'));
+    return}
+  case'saveLocation':if(!await op('property.setLocation',{property:o.id,...locationPayload()}))return;modal('');toast('Данные объекта обновлены');break;
   case'ptab':S.ptab=d.v;break;
   case'pv':S.portal=d.v;break;
   case'close':modal('');return;
@@ -752,7 +747,8 @@ async function act(a,d){
       for(const entry of pending)await ForemanOffline.remove(entry.sequence);
       await window.ForemanOffline?.forget();
     }catch{toast('Для выхода нужна связь с сервером',1);return}
-    ME=null;ROLE=null;FIELD_STATE=null;FIELD_QUEUE=[];DB.objs=[];CFG.data=null;CFG.draft=null;CFG.dirty=false;break}
+    ME=null;ROLE=null;FIELD_STATE=null;FIELD_QUEUE=[];DB.objs=[];CFG.data=null;CFG.draft=null;CFG.dirty=false;
+    Object.assign(S,dashboardFilterDefaults,{mapFocus:null});break}
   case'retryField':case'discardField':{
     const entry=FIELD_QUEUE[0];
     if(!entry?.error||FIELD_SYNC)return;
@@ -766,8 +762,8 @@ async function act(a,d){
   case'reset':if(confirm('Вернуть демо-данные? Все изменения и загруженные файлы будут удалены.')){const x=await api('/api/reset',{method:'POST'});if(!x.r.ok)toast(x.j.error,1);else{await load();toast('Демо-данные восстановлены')}}break;
   case'bell':modal(`<h2>Уведомления</h2>${DB.notes.length?DB.notes.map(n=>`<div class="hd" style="padding:8px 0;border-bottom:1px solid var(--line);align-items:flex-start"><span style="color:${n.kind==='sos'?'var(--alarm)':n.kind==='warn'?'var(--rough)':'var(--mute)'}">${ic(n.kind==='info'?'bell':'alert')}</span><div style="flex:1">${esc(n.txt)}</div><span class="muted sm">${n.h}</span></div>`).join(''):'<div class="empty">Новых уведомлений нет</div>'}<div class="acts">${DB.notes.length&&isStaff()?'<button class="btn" data-a="clearN">Очистить</button>':''}${closeBtn}</div>`);return;
   case'clearN':await op('notifications.clear');modal('');break;
-  case'newObj':modal(`<h2>Новый объект</h2><div class="fld"><label>Адрес</label><input class="inp" id="n_addr" placeholder="ул. Лесная, 4, кв. 12"></div><div class="fld"><label>Клиент</label><input class="inp" id="n_cl" placeholder="ФИО или организация"></div><div class="fld"><label>Телефон (последние 4 цифры — код клиента для входа в портал)</label><input class="inp" id="n_ph" placeholder="+7 900 000-00-00"></div><div class="fld"><label>Площадь, м²</label><input class="inp" id="n_ar" type="number" value="45" min="5"></div>${cfgSelect('newTemplate','Шаблон объекта',DB.templates.map(t=>[t.id,t.name]),1)}<div class="acts">${closeBtn}<button class="btn pri" data-a="createObj">Создать объект</button></div>`);return;
-  case'createObj':{r=await op('property.create',{addr:$('#n_addr').value,client:$('#n_cl').value,phone:$('#n_ph').value,area:$('#n_ar').value,templateId:$('#cfg-newTemplate').value});if(!r)return;
+  case'newObj':modal(`<h2>Новый объект</h2><div class="fld"><label>Адрес</label><input class="inp" id="n_addr" placeholder="ул. Лесная, 4, кв. 12"></div><div class="fld"><label>Клиент</label><input class="inp" id="n_cl" placeholder="ФИО или организация"></div><div class="fld"><label>Телефон (последние 4 цифры — код клиента для входа в портал)</label><input class="inp" id="n_ph" placeholder="+7 900 000-00-00"></div><div class="fld"><label>Площадь, м²</label><input class="inp" id="n_ar" type="number" value="45" min="5"></div>${cfgSelect('newTemplate','Шаблон объекта',DB.templates.map(t=>[t.id,t.name]),1)}${locationFields()}<div class="acts">${closeBtn}<button class="btn pri" data-a="createObj">Создать объект</button></div>`);return;
+  case'createObj':{r=await op('property.create',{addr:$('#n_addr').value,client:$('#n_cl').value,phone:$('#n_ph').value,area:$('#n_ar').value,templateId:$('#cfg-newTemplate').value,...locationPayload()});if(!r)return;
     S.objId=r.id;S.screen='passport';modal(`<h2>Объект создан</h2><p>Для входа клиента в портал:</p><dl class="kv"><dt>Номер договора</dt><dd><b>${esc(r.contract)}</b></dd><dt>Код</dt><dd><b>${esc(r.code)}</b> (последние 4 цифры телефона)</dd></dl><div class="acts"><button class="btn pri" data-a="close">Понятно</button></div>`);break}
   case'pay':if(!await op('payment.pay',{property:o.id,no:+d.no}))return;toast('Оплата отмечена');break;
   case'saveVer':r=await op('estimate.saveVersion',{property:o.id});if(!r)return;toast('Версия '+r.saved+' сохранена');break;
@@ -852,12 +848,13 @@ async function act(a,d){
     toast(r.queued?'Сдача этапа ожидает подтверждения':'Этап сдан. Материалы списаны');M.screen='obj';break;
   case'mShift':M.objId=+d.id;M.screen='timer';break;
   case'loc':M.loc=d.v;break;
-  case'shiftBtn':{if(!navigator.onLine||FIELD_DISCONNECTED){toast('Для отметки смены нужна связь с сервером',1);return}const mo=MO();const p=await getPos(mo);
+  case'shiftBtn':{if(!navigator.onLine||FIELD_DISCONNECTED){toast('Для отметки смены нужна связь с сервером',1);return}
+    const mo=M.shift?OBJ(M.shift.objId)||MO():MO();const p=await getPos(mo);if(!p)return;
     if(!M.shift){r=await op('shift.start',{property:mo.id,lat:p.lat,lng:p.lng});if(!r)return;M.out=!r.inZone;toast(r.inZone?'Смена началась':`Вы в ${r.dist} м от объекта (допустимо 200). Руководство уведомлено`,!r.inZone)}
     else{r=await op('shift.end',{lat:p.lat,lng:p.lng});if(!r)return;toast('Смена завершена: '+hms(shiftSec()))}
     break}
-  case'sos':if(!navigator.onLine||FIELD_DISCONNECTED){toast('Для отправки SOS нужна связь с сервером',1);return}modal(`<h2>SOS / Авария</h2><p>Всем в офисе, включая директора, придёт уведомление с адресом и геопозицией.</p><div class="acts">${closeBtn}<button class="btn dng" data-a="sosGo">Отправить сигнал</button></div>`);return;
-  case'sosGo':{const mo=MO();const p=await getPos(mo);if(!await op('sos',{property:mo.id,lat:p.lat,lng:p.lng}))return;modal('');toast('Сигнал отправлен в офис');break}
+  case'sos':if(!navigator.onLine||FIELD_DISCONNECTED){toast('Для отправки SOS нужна связь с сервером',1);return}modal(`<h2>SOS / Авария</h2><p>Всем в офисе, включая директора, придёт уведомление с адресом объекта. Координаты устройства добавятся, если GPS доступен.</p><div class="acts">${closeBtn}<button class="btn dng" data-a="sosGo">Отправить сигнал</button></div>`);return;
+  case'sosGo':{const mo=MO();const p=await getPos(mo,true);if(!await op('sos',{property:mo.id,...p}))return;modal('');toast('Сигнал отправлен в офис');break}
   case'wo':case'woAll':r=await op('stock.writeoff',{property:MO().id,item:+d.id,all:a==='woAll'});if(!r)return;if(r.zero)toast('Остаток 0');break;
   case'scan':{if(FIELD_QUEUE.length){toast('Сначала синхронизируйте изменения по складу',1);return}const b=ST.obj[MO().id]||{};modal(`<h2>Инвентаризация</h2><p class="muted sm">Пересчитайте материалы на объекте и введите фактическое количество. Расхождения с учётом будут записаны.</p>${ITEMS.filter(i=>b[i.id]!==undefined).map(i=>`<div class="hd" style="margin:8px 0"><span style="flex:1">${esc(i.n)}<div class="muted sm">по учёту: ${num(b[i.id])} ${esc(i.unit)}</div></span><input class="inp num" type="number" min="0" step="0.1" data-count="${i.id}" value="${num(b[i.id])}" aria-label="Факт"></div>`).join('')}<div class="acts">${closeBtn}<button class="btn pri" data-a="scanGo">Сверить</button></div>`);return}
   case'scanGo':{const counts=[...document.querySelectorAll('[data-count]')].map(e=>({item:+e.dataset.count,qty:e.value}));r=await op('inventory.check',{property:MO().id,counts});if(!r)return;
@@ -876,7 +873,12 @@ document.addEventListener('click',e=>{
   if(e.target.classList&&e.target.classList.contains('ov')){modal('');return}
   const el=e.target.closest('[data-a]');if(el)act(el.dataset.a,el.dataset)});
 document.addEventListener('keydown',e=>{if(e.key==='Escape')modal('');if(e.key==='Enter'&&e.target.closest&&e.target.closest('.login')){const b=document.querySelector('.login .btn.pri');if(b)b.click()}});
+document.addEventListener('submit',e=>{
+  if(e.target.id!=='dashboard-filters')return;
+  e.preventDefault();applyDashboardFilters(e.target);
+});
 document.addEventListener('input',e=>{
+  if(e.target.form?.id==='dashboard-filters'&&['bmin','bmax'].includes(e.target.name))e.target.form.elements.bmax.setCustomValidity('');
   if(e.target.dataset.c!=='cfgTemplateName')return;
   settingsChange(e.target);
   $('[data-a="cfgSaveTemplate"]').disabled=false;

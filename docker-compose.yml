@@ -33,6 +33,9 @@ services:
       SMS_RU_FROM: ${SMS_RU_FROM:-}
       DOCUMENT_COMPANY_NAME: ${DOCUMENT_COMPANY_NAME:-РемКонтекст}
       WARRANTY_PHONE: ${WARRANTY_PHONE:-}
+      MAP_TILE_URL: ${MAP_TILE_URL:-}
+      MAP_TILE_CREDIT: ${MAP_TILE_CREDIT:-}
+      MAP_TILE_CREDIT_URL: ${MAP_TILE_CREDIT_URL:-}
     volumes:
       - uploads:/data/uploads
     ports:

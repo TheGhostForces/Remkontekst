@@ -19,6 +19,7 @@ const JPEG=Buffer.concat([Buffer.from([0xFF,0xD8,0xFF,0xE0]),Buffer.alloc(40,1)]
  const gro=new C();await gro.login('gromov');const sg=await gro.st();ok('foreman sees own',sg.objs.map(o=>o.id).join()==='1,2',sg.objs.map(o=>o.id));
  const offline=()=>({id:randomUUID(),owner:sg.me.id,epoch:sg.offline?.epoch});
  ok('offline epoch and expiry only for foreman',typeof sg.offline?.epoch==='string'&&sg.offline.expiresAt>Date.now()&&so.offline===undefined);
+ ok('legacy seeded point is labeled demo',sg.objs[0].locationSource==='demo');
  ok('foreman has no PO/central stock',sg.po.length===0&&!sg.ST.central[1]);
  ok('foreman cannot edit estimate',(await gro.op('estimate.line.update',{id:1018,qty:1})).s===403);
  ok('foreman other object forbidden',(await gro.op('task.start',{property:3,k:'dem'})).s===403);
@@ -158,6 +159,7 @@ const JPEG=Buffer.concat([Buffer.from([0xFF,0xD8,0xFF,0xE0]),Buffer.alloc(40,1)]
  r=await orl.op('property.create',{addr:'ул. Тестовая, 1, кв. 2',client:'Тест Тестович',phone:'+7 900 111-22-33',area:40});ok('create property',r.s===200&&r.j.result.code==='2233',r.j);
  const np=r.j.state.objs.find(o=>o.id===r.j.result.id);ok('new property complete',np&&np.tasks.length===8&&np.est.length===19&&np.pay.length===5&&np.mgr==='Орлов Д.');
  ok('tasks scheduled',np.tasks.every(t=>true)&&np.start===7);
+ ok('new project has no automatically invented point',np.lat===null&&np.lng===null&&np.locationSource==='unverified');
  // права по ролям
  const dir=new C();await dir.login('kovalev');const sd=await dir.st();ok('director sees all',sd.objs.length===7);
  ok('manager cannot reset',(await orl.req('POST','/api/reset')).s===403);
@@ -217,6 +219,24 @@ const JPEG=Buffer.concat([Buffer.from([0xFF,0xD8,0xFF,0xE0]),Buffer.alloc(40,1)]
  ok('old password rejected and new password works',restored.s===200&&(await newcom.login(employee.login,employee.password)).s===401&&(await newcom.login(employee.login,password)).s===200,restored.j?.error);
  const changedPassword=await dir.op('settings.employee.save',{id:uid,name:employee.name,password:'catalog-final-1234'});
  ok('password change revokes open session',changedPassword.s===200&&(await newcom.req('GET','/api/state')).s===401);
+ // район, карта и геозона
+ const coords={property:1,type:'Офис',district:'  Центральный   район  ',lat:55.75124,lng:37.61842};
+ ok('foreign manager cannot edit the location',(await leb.op('property.setLocation',coords)).s===403);
+ ok('partial coordinates are rejected',(await orl.op('property.setLocation',{...coords,lng:''})).s===400);
+ const verified=await orl.op('property.setLocation',coords);
+ const mapped=verified.j?.state?.objs.find(o=>o.id===1);
+ ok('map point, type and normalized district are saved',verified.s===200&&mapped?.lat===coords.lat&&mapped?.lng===coords.lng&&mapped?.district==='Центральный район'&&mapped?.type==='Офис'&&mapped?.locationSource==='manual');
+ const inZone=await gro.op('shift.start',{property:1,lat:coords.lat,lng:coords.lng});
+ ok('foreman starts at confirmed point',inZone.s===200&&inZone.j.result.dist===0);
+ await orl.op('property.setLocation',{...coords,lat:55.85});
+ const anchored=await gro.op('shift.end',{lat:coords.lat,lng:coords.lng});
+ ok('an open shift keeps its original geofence anchor',anchored.s===200&&anchored.j.result.dist===0);
+ const clientLocation=(await cl.st()).objs[0];
+ ok('office map coordinates are not sent to client portal',clientLocation.lat===undefined&&clientLocation.locationSource===undefined);
+ await leb.op('property.setLocation',{property:2,lat:'',lng:''});
+ ok('shift is blocked without a confirmed or demo point',(await gro.op('shift.start',{property:2,lat:55.75,lng:37.6})).s===400);
+ const emergency=await gro.op('sos',{property:2});
+ ok('SOS can be sent when GPS is unavailable',emergency.s===200);
  // доработки сметы и графика
  const scheduled=await orl.op('property.create',{addr:'ул. Графика, 3',client:'Клиент графика',phone:'+7 900 000-01-34',area:10,templateId});
  const gp=scheduled.j?.result?.id;

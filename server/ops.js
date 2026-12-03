@@ -8,6 +8,7 @@ const { demoMode, phoneForSms, codeDigest, matchesCode } = require('./sms');
 const { settingOperations } = require('./settings');
 const M = require('./model');
 const { pendingPredecessors } = require('./timeline');
+const { readPoint, propertyLocation } = require('./location');
 const { purchasePlan, planSignature } = require('./purchasing');
 
 class Err extends Error { constructor(m, code) { super(m); this.code = code || 400; } }
@@ -115,6 +116,14 @@ async function completeTask(x, p, ts, t) {
   await recalc(x, p.id);
 }
 
+function validateLocation(validate, ...args) {
+  try { return validate(...args); }
+  catch (error) {
+    if(error instanceof RangeError)fail(error.message);
+    throw error;
+  }
+}
+
 /* ---------- операции ---------- */
 const OPS = {
   ...settingOperations,
@@ -123,6 +132,7 @@ const OPS = {
     if (!addr || !client) fail('Укажите адрес и клиента');
     if (phone.replace(/\D/g, '').length < 10) fail('Укажите телефон клиента: последние 4 цифры станут кодом для входа в портал');
     const area = Math.max(5, num(a.area || 45)); if (area > 2000) fail('Слишком большая площадь');
+    const location=validateLocation(propertyLocation,a);
     const pid = (await x.q('SELECT COALESCE(max(id),0)+1 id FROM properties'))[0].id;
     const cid = (await x.q('SELECT COALESCE(max(id),0)+1 id FROM clients'))[0].id;
     const templateId=Number(a.templateId??1);
@@ -146,10 +156,11 @@ const OPS = {
     if(!manager||!foreman)fail('Для создания объекта нужен активный менеджер и прораб');
     const mgr=manager.id, fore=foreman.id;
     await x.q('INSERT INTO clients(id,full_name,phone,email) VALUES($1,$2,$3,$4)', [cid, client, phone, String(a.email || '').trim() || null]);
-    await x.q(`INSERT INTO properties(id,address,client_id,manager_id,foreman_id,status,funnel_stage,property_type,total_area,contract_date,work_start,planned_due,
-      map_x,map_y,cadastre_no,keys_info,contract_no,lat,lng) VALUES($1,$2,$3,$4,$5,'measure','Лид','Квартира',$6,$7,$8,$9,$10,$11,$12,'Ключи у менеджера',$13,$14,$15)`,
-      [pid, addr, cid, mgr, fore, area, x.D(0), x.D(7), x.D(42), 15 + Math.random() * 70, 15 + Math.random() * 60,
-       `50:29:0010${203 + pid}:${100 + pid * 7}`, 'Д-' + (2026000 + pid * 13), (55.32 + pid * 0.0013).toFixed(6), (38.65 + pid * 0.0021).toFixed(6)]);
+    await x.q(`INSERT INTO properties(id,address,client_id,manager_id,foreman_id,status,funnel_stage,property_type,total_area,
+      contract_date,work_start,planned_due,cadastre_no,keys_info,contract_no,lat,lng,district,location_source)
+      VALUES($1,$2,$3,$4,$5,'measure','Лид',$6,$7,$8,$9,$10,$11,'Ключи у менеджера',$12,$13,$14,$15,$16)`,
+      [pid,addr,cid,mgr,fore,location.type,area,x.D(0),x.D(7),x.D(42),
+       `50:29:0010${203+pid}:${100+pid*7}`,'Д-'+(2026000+pid*13),location.lat,location.lng,location.district,location.source]);
     const estId = (await x.q("SELECT nextval('estimate_seq') n"))[0].n;
     await x.q("INSERT INTO estimates(id,property_id,version_no,total_amount,status,created_on) VALUES($1,$2,'1.0',0,'active',current_date)", [estId, pid]);
     for (const l of lines) {
@@ -173,6 +184,13 @@ const OPS = {
     await syncTotals(x, pid); await recalc(x, pid);
     await x.event(pid, 'Карточка объекта создана');
     return { id: pid, contract: 'Д-' + (2026000 + pid * 13), code: phone.replace(/\D/g, '').slice(-4) };
+  } },
+  'property.setLocation': { roles: STAFF, fn:async(x,a)=>{
+    const p=await getProp(x,a.property);
+    const location=validateLocation(propertyLocation,a,p);
+    await x.q('UPDATE properties SET district=$1,property_type=$2,lat=$3,lng=$4,location_source=$5 WHERE id=$6',
+      [location.district,location.type,location.lat,location.lng,location.source,p.id]);
+    await x.event(p.id,'Обновлены район, тип или точка объекта');
   } },
   'property.setArea': { roles: EST, fn: async (x, a) => {
     const p = await getProp(x, a.property); const area = num(a.area);
@@ -467,24 +485,33 @@ const OPS = {
   'shift.start': { roles: ['foreman'], fn: async (x, a) => {
     const p = await getProp(x, a.property);
     if ((await x.q('SELECT 1 FROM shifts WHERE user_id=$1 AND ended_at IS NULL', [x.user.uid])).length) fail('Смена уже начата');
-    const lat = num(a.lat), lng = num(a.lng), dist = M.haversine(lat, lng, +p.lat, +p.lng), ok = dist <= M.GEOZONE_M;
-    await x.q('INSERT INTO shifts(user_id,property_id,start_lat,start_lng,start_dist_m,hourly_rate_at_start) VALUES($1,$2,$3,$4,$5,(SELECT hourly_rate FROM users WHERE id=$1))', [x.user.uid, p.id, lat, lng, dist]);
+    if(p.location_source==='unverified'||p.lat===null||p.lng===null)fail('Попросите менеджера указать точку объекта в паспорте');
+    const point=validateLocation(readPoint,a.lat,a.lng);
+    if(!point)fail('Не удалось получить координаты устройства');
+    const dist=M.haversine(point.lat,point.lng,+p.lat,+p.lng), ok=dist<=M.GEOZONE_M;
+    await x.q('INSERT INTO shifts(user_id,property_id,start_lat,start_lng,start_dist_m,hourly_rate_at_start,target_lat,target_lng) VALUES($1,$2,$3,$4,$5,(SELECT hourly_rate FROM users WHERE id=$1),$6,$7)',
+      [x.user.uid,p.id,point.lat,point.lng,dist,p.lat,p.lng]);
     await x.event(p.id, 'Начало смены');
     if (!ok) await x.notify(p.id, 'warn', `${x.user.name} начал смену вне геозоны объекта ${shortAddr(p.address)}: ${dist} м (допустимо ${M.GEOZONE_M} м)`);
     return { inZone: ok, dist };
   } },
   'shift.end': { roles: ['foreman'], fn: async (x, a) => {
-    const s = (await x.q('SELECT s.*, p.lat plat, p.lng plng, p.address FROM shifts s JOIN properties p ON p.id=s.property_id WHERE s.user_id=$1 AND s.ended_at IS NULL', [x.user.uid]))[0];
+    const s = (await x.q('SELECT s.*, p.lat plat, p.lng plng, p.address, p.location_source FROM shifts s JOIN properties p ON p.id=s.property_id WHERE s.user_id=$1 AND s.ended_at IS NULL', [x.user.uid]))[0];
     if (!s) fail('Смена не начата');
-    const lat = num(a.lat), lng = num(a.lng), dist = M.haversine(lat, lng, +s.plat, +s.plng);
-    await x.q('UPDATE shifts SET ended_at=now(), end_lat=$1, end_lng=$2, end_dist_m=$3 WHERE id=$4', [lat, lng, dist, s.id]);
+    const point=validateLocation(readPoint,a.lat,a.lng);
+    if(!point)fail('Не удалось получить координаты устройства');
+    const anchorLat=s.target_lat??(s.location_source==='unverified'?null:s.plat);
+    const anchorLng=s.target_lng??(s.location_source==='unverified'?null:s.plng);
+    const dist=anchorLat===null||anchorLng===null?null:M.haversine(point.lat,point.lng,+anchorLat,+anchorLng);
+    await x.q('UPDATE shifts SET ended_at=now(), end_lat=$1, end_lng=$2, end_dist_m=$3 WHERE id=$4',[point.lat,point.lng,dist,s.id]);
     await x.event(s.property_id, 'Конец смены');
     if (dist > M.GEOZONE_M) await x.notify(s.property_id, 'warn', `${x.user.name} закрыл смену вне объекта ${shortAddr(s.address)}: ${dist} м`);
-    return { inZone: dist <= M.GEOZONE_M, dist };
+    return { inZone: dist===null?null:dist<=M.GEOZONE_M, dist };
   } },
   'sos': { roles: FIELD, fn: async (x, a) => {
     const p = await getProp(x, a.property);
-    await x.notify(p.id, 'sos', `SOS · ${p.address} · ${x.user.name} · геопозиция ${(+a.lat || p.lat)}, ${(+a.lng || p.lng)}`);
+    const point=validateLocation(readPoint,a.lat,a.lng);
+    await x.notify(p.id,'sos',`SOS · ${p.address} · ${x.user.name}${point?` · геопозиция ${point.lat}, ${point.lng}`:' · координаты устройства не получены'}`);
     await x.event(p.id, 'Сигнал SOS из мобильного приложения');
   } },
 

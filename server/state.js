@@ -1,6 +1,7 @@
 'use strict';
 /* Чтение: таблицы -> модель интерфейса, с учётом роли пользователя. */
 const { pool } = require('./db');
+const mapConfig = require('./map-config');
 const q = (s, p) => pool.query(s, p).then(r => r.rows);
 const U = s => { const [y, m, d] = String(s).split('-').map(Number); return Date.UTC(y, m - 1, d); };
 const by = (rows, key) => rows.reduce((m, r) => ((m[r[key]] = m[r[key]] || []).push(r), m), {});
@@ -120,9 +121,9 @@ async function loadState(scope) {
   const objs = props.map(p => {
     const active = (E[p.id] || []).find(e => e.status === 'active');
     const o = {
-      id: p.id, addr: p.address, type: p.property_type, area: +p.total_area, client: p.client, phone: p.phone, email: p.email,
+      id:p.id, addr:p.address, type:p.property_type, district:p.district, budget:active?+active.total_amount:0, area: +p.total_area, client: p.client, phone: p.phone, email: p.email,
       mgr: p.mgr, foreman: p.foreman, start: off(p.work_start), due: off(p.planned_due), funnel: p.funnel_stage, status: p.status,
-      x: +p.map_x, y: +p.map_y, lat: +p.lat, lng: +p.lng, handed: p.handed, alarm: p.alarm, cadastre: p.cadastre_no, keys: p.keys_info,
+      lat:p.lat===null?null:+p.lat, lng:p.lng===null?null:+p.lng, locationSource:p.location_source, handed: p.handed, alarm: p.alarm, cadastre: p.cadastre_no, keys: p.keys_info,
       notes: p.notes || '', contract: p.contract_no, actSigned: p.act_signed,
       tasks: (T[p.id] || []).map(t => ({
         id: t.id, k: t.stage_key, n: t.name, dur: t.duration_days, after: (depBy[t.id] || []).map(d => d.stage_key), status: t.status,
@@ -147,7 +148,7 @@ async function loadState(scope) {
     if (canReadFinance) {
       o.finance = summarizeFinance(o, active, P[p.id] || [], materialsByProperty[p.id], shiftsByProperty[p.id] || []);
     }
-    if (isClient) { delete o.notes; delete o.keys; o.tl = o.tl.map(e => ({ d: e.d, h: e.h, who: e.who, txt: e.txt })); o.est.forEach(l => delete l.crew); o.tasks.forEach(t => {delete t.owner;delete t.subcontractor;}); delete o.foreman; }
+    if (isClient) { delete o.lat;delete o.lng;delete o.locationSource;delete o.notes; delete o.keys; o.tl = o.tl.map(e => ({ d: e.d, h: e.h, who: e.who, txt: e.txt })); o.est.forEach(l => delete l.crew); o.tasks.forEach(t => {delete t.owner;delete t.subcontractor;}); delete o.foreman; }
     return o;
   });
   const ST = { central: {}, obj: {}, transit: {} };
@@ -164,13 +165,14 @@ async function loadState(scope) {
     me: { id: scope.uid || null, name: scope.name, role: scope.role, pid: scope.pid || null,
       shift: sh ? { property: sh.property_id, sec: sh.sec } : null, todaySec: todaySec[0].s },
     templates, roster,
+    ...(office?{mapConfig}:{}),
     items: items.map(i => ({ id: i.id, n: i.name, sku: i.sku, unit: i.unit, sup: i.sup, min: +i.min_stock, price: +i.sale_price, photo:i.photo })),
     suppliers: Object.fromEntries(sups.map(s => [s.name, s.phone])),
     tx: tx.map(t => ({ h: t.op_time, item: t.item_id, qty: +t.quantity, obj: t.property_id, task: t.task_name, who: t.who })),
     notes: notes.map(n => ({ txt: n.message, kind: n.kind, h: n.op_time, objId: n.property_id })),
     cart: cart.map(c => ({ id: c.item_id, qty: +c.quantity, who: c.author })),
     po: pos.map(o => ({ id: o.id, sup: o.sup, author: o.author, status: o.status, sum: +o.total_amount,
-      address: o.address, created: o.created, due: o.due })),
+      property:o.property_id, address: o.address, created: o.created, due: o.due })),
   };
 }
 module.exports = { loadState };

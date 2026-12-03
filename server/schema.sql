@@ -252,6 +252,10 @@ ALTER TABLE users ADD COLUMN IF NOT EXISTS auth_version int NOT NULL DEFAULT 0;
 
 ALTER TABLE properties ADD COLUMN IF NOT EXISTS lat numeric(9,6);
 ALTER TABLE properties ADD COLUMN IF NOT EXISTS lng numeric(9,6);
+ALTER TABLE properties ADD COLUMN IF NOT EXISTS district text;
+ALTER TABLE properties ADD COLUMN IF NOT EXISTS location_source text NOT NULL DEFAULT 'unverified' CHECK(location_source IN ('unverified','demo','manual'));
+UPDATE properties SET location_source='demo' WHERE location_source='unverified' AND id BETWEEN 1 AND 6
+  AND contract_no='Д-'||(2026000+id*13)::text AND lat=round(55.32+id*0.0013,6) AND lng=round(38.65+id*0.0021,6);
 
 CREATE TABLE IF NOT EXISTS files (               -- загруженные фото и документы (сами файлы — в томе /data/uploads)
   id           serial PRIMARY KEY,
@@ -307,6 +311,8 @@ CREATE TABLE IF NOT EXISTS shifts (              -- табель рабочег�
   start_dist_m int, end_dist_m int
 );
 CREATE INDEX IF NOT EXISTS ix_shifts_user ON shifts(user_id, started_at);
+ALTER TABLE shifts ADD COLUMN IF NOT EXISTS target_lat numeric(9,6);
+ALTER TABLE shifts ADD COLUMN IF NOT EXISTS target_lng numeric(9,6);
 
 ALTER TABLE shifts ADD COLUMN IF NOT EXISTS hourly_rate_at_start numeric(10,2);
 ALTER TABLE transactions ADD COLUMN IF NOT EXISTS unit_cost_at_writeoff numeric(12,2);

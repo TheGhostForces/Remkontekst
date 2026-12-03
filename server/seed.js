@@ -39,8 +39,8 @@ async function seedDatabase(st) {
     for (const o of st.objs) {
       await ins('INSERT INTO clients(id,full_name,phone,email) VALUES($1,$2,$3,$4)', [o.id, o.client, o.phone, o.email]);
       await ins(`INSERT INTO properties(id,address,client_id,manager_id,foreman_id,status,funnel_stage,property_type,total_area,contract_date,
-        work_start,planned_due,map_x,map_y,cadastre_no,keys_info,notes,contract_no,handed,alarm,act_signed,lat,lng)
-        VALUES($1,$2,$1,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22)`,
+        work_start,planned_due,map_x,map_y,cadastre_no,keys_info,notes,contract_no,handed,alarm,act_signed,lat,lng,location_source)
+        VALUES($1,$2,$1,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,'demo')`,
         [o.id, o.addr, users[o.mgr] || null, users[o.foreman] || null, o.status || 'measure', o.funnel, o.type, o.area,
          D(o.ver[0] ? o.ver[0].d : o.start - 3), D(o.start), D(o.due), o.x, o.y, o.cadastre, o.keys, o.notes, o.contract, !!o.handed, !!o.alarm, !!o.actSigned,
          (55.32 + o.id * 0.0013).toFixed(6), (38.65 + o.id * 0.0021).toFixed(6)]);

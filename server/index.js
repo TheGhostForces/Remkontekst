@@ -5,6 +5,7 @@ const path = require('path');
 const { pool } = require('./db');
 const auth = require('./auth');
 const { loadState } = require('./state');
+const mapConfig = require('./map-config');
 const { apply, Err } = require('./ops');
 const { purchasePlan, planSignature, loadPurchaseOrder } = require('./purchasing');
 const { createOrderPdf } = require('./purchase-pdf');
@@ -44,7 +45,7 @@ app.use((req, res, next) => {
   res.setHeader('X-Content-Type-Options', 'nosniff');
   res.setHeader('X-Frame-Options', 'DENY');
   res.setHeader('Referrer-Policy', 'same-origin');
-  res.setHeader('Content-Security-Policy', "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src https://fonts.gstatic.com; img-src 'self' data: blob:; connect-src 'self'; frame-ancestors 'none'");
+  res.setHeader('Content-Security-Policy', "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src https://fonts.gstatic.com; img-src 'self' data: blob: " + mapConfig.origin + "; connect-src 'self'; frame-ancestors 'none'");
   next();
 });
 const csrf = (req, res, next) => (req.method === 'GET' || req.headers['x-rk'] ? next() : res.status(403).json({ error: 'Запрос отклонён' }));
@@ -182,6 +183,7 @@ app.use((err, req, res, next) => { if (err && err.type === 'entity.too.large') r
 
 const PUB = fs.existsSync(path.join(__dirname, 'public')) ? path.join(__dirname, 'public') : path.join(__dirname, '..', 'public');
 app.get('/timeline.js', (req,res) => res.sendFile(path.join(__dirname,'timeline.js')));
+app.use('/vendor/leaflet',express.static(path.join(__dirname,'node_modules','leaflet','dist')));
 app.use(express.static(PUB));
 
 init().then(() => app.listen(process.env.PORT || 3000, () => console.log('РемКонтекст: http://localhost:' + (process.env.PORT || 3000))))

@@ -1,0 +1,26 @@
+{
+  "id": "/",
+  "name": "РемКонтекст — Прораб+",
+  "short_name": "Прораб+",
+  "description": "Объекты, чек-листы с фото и склад прораба",
+  "lang": "ru",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "background_color": "#f0f3f5",
+  "theme_color": "#172a36",
+  "icons": [
+    {
+      "src": "/icons/proplus-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any maskable"
+    },
+    {
+      "src": "/icons/proplus-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any maskable"
+    }
+  ]
+}

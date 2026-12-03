@@ -49,6 +49,17 @@ async function upload(req, res) {
   }
   res.json({ id: f.id });
 }
+async function storeChecklistPhoto(x, property, buffer) {
+  const format = Buffer.isBuffer(buffer) ? sniff(buffer) : null;
+  if (!format || format[0] === 'application/pdf') return null;
+  const name = crypto.randomUUID() + format[1];
+  const target = path.join(UP, name);
+  x.rollbackFiles.push(() => fs.promises.unlink(target));
+  await fs.promises.writeFile(target, buffer, { flag: 'wx' });
+  return (await x.q(`INSERT INTO files(property_id,kind,mime,size,storage_name,uploaded_by)
+    VALUES($1,'photo',$2,$3,$4,$5) RETURNING id`, [property, format[0], buffer.length, name, x.user.name]))[0];
+}
+
 async function download(req, res) {
   const f = (await pool.query('SELECT * FROM files WHERE id=$1', [+req.params.id])).rows[0];
   if (!f || !(await access(req.user, f.property_id))) return res.status(404).json({ error: 'Файл не найден' });
@@ -63,4 +74,4 @@ const wipe = () => {
   fs.mkdirSync(UP, { recursive: true });
   for (const f of fs.readdirSync(UP)) fs.rmSync(path.join(UP, f), { recursive: true, force: true });
 };
-module.exports = { upload, download, wipe };
+module.exports = { upload, download, wipe, storeChecklistPhoto };

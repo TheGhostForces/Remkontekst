@@ -91,7 +91,7 @@ async function loadState(scope) {
     isClient ? [] : q("SELECT * FROM warehouse_inventory WHERE (location_type='object' AND location_id=ANY($1)) OR ($2 AND location_type IN ('central','transit')) ORDER BY id", [ids, office]),
     q("SELECT i.*, s.name sup FROM items i LEFT JOIN suppliers s ON s.id=i.supplier_id WHERE i.id<100 ORDER BY i.id"),
     q('SELECT name, phone FROM suppliers ORDER BY id'),
-    q("SELECT value FROM app_meta WHERE key='version'"),
+    q("SELECT key,value FROM app_meta WHERE key IN ('version','offline_epoch')"),
     scope.uid ? q("SELECT property_id, extract(epoch from now()-started_at)::int sec FROM shifts WHERE user_id=$1 AND ended_at IS NULL", [scope.uid]) : [],
     scope.uid ? q("SELECT COALESCE(sum(extract(epoch from ended_at-started_at)),0)::int s FROM shifts WHERE user_id=$1 AND ended_at IS NOT NULL AND started_at::date=current_date", [scope.uid]) : [{ s: 0 }],
     canReadFinance ? loadShifts(ids) : [],
@@ -144,7 +144,8 @@ async function loadState(scope) {
   });
   const sh = open[0];
   return {
-    today, version: ver[0] ? ver[0].value : '0', objs, ST,
+    today, version: ver.find(row => row.key === 'version')?.value || '0', objs, ST,
+    ...(scope.role === 'foreman' ? { offline: { epoch: ver.find(row => row.key === 'offline_epoch').value, expiresAt: scope.exp * 1000 } } : {}),
     ...(canReadFinance ? { shifts } : {}),
     me: { id: scope.uid || null, name: scope.name, role: scope.role, pid: scope.pid || null,
       shift: sh ? { property: sh.property_id, sec: sh.sec } : null, todaySec: todaySec[0].s },

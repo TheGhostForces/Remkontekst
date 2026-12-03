@@ -2,6 +2,7 @@
 /* Операции над данными. Каждая — отдельная транзакция с проверкой роли, прав на объект и бизнес-правил. */
 const crypto = require('crypto');
 const { pool } = require('./db');
+const { storeChecklistPhoto } = require('./files');
 const M = require('./model');
 const { purchasePlan, planSignature } = require('./purchasing');
 
@@ -242,8 +243,9 @@ const OPS = {
   'checklist.photo': { roles: FIELD, fn: async (x, a) => {
     const p = await getProp(x, a.property); const { ts, t } = await getTask(x, p.id, a.k);
     const i = Math.trunc(num(a.i)); if (!t.cl[i]) fail('Пункт чек-листа не найден', 404);
-    const f = (await x.q("SELECT id FROM files WHERE id=$1 AND property_id=$2 AND kind='photo'", [+a.fileId, p.id]))[0];
-    if (!f) fail('Фото не загружено');
+    const f = x.photo ? await storeChecklistPhoto(x, p.id, x.photo)
+      : (await x.q("SELECT id FROM files WHERE id=$1 AND property_id=$2 AND kind='photo'", [+a.fileId, p.id]))[0];
+    if (!f) fail(x.photo ? 'Допустимы JPEG, PNG, WebP' : 'Фото не загружено', x.photo ? 415 : 400);
     await startIfPossible(x, ts, t);
     t.cl[i].photo = true; t.cl[i].photoId = f.id;
     await saveCl(x, t);
@@ -256,7 +258,7 @@ const OPS = {
     const i = Math.trunc(num(a.i)); if (!t.cl[i]) fail('Пункт чек-листа не найден', 404);
     if (!t.cl[i].photo) fail('Сначала сделайте фото этого пункта');
     await startIfPossible(x, ts, t);
-    t.cl[i].done = !t.cl[i].done; await saveCl(x, t); await recalc(x, p.id);
+    t.cl[i].done = typeof a.done === 'boolean' ? a.done : !t.cl[i].done; await saveCl(x, t); await recalc(x, p.id);
   } },
 
   'payment.pay': { roles: ['director', 'manager', 'accountant'], fn: async (x, a) => {
@@ -475,25 +477,59 @@ const OPS = {
   } },
 };
 
-async function apply(user, ip, name, args) {
+const offlineOps = new Set(['checklist.photo', 'checklist.toggle', 'task.complete', 'stock.writeoff']);
+const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+async function apply(user, ip, name, args, offline, photo) {
   const def = OPS[name];
   if (!def) fail('Неизвестная операция', 404);
   if (!def.roles.includes(user.role)) fail('Недостаточно прав для этого действия', 403);
+  if (offline !== undefined) {
+    if (user.role !== 'foreman' || !offlineOps.has(name)) fail('Операция недоступна офлайн', 403);
+    if (offline?.owner !== user.uid) fail('Войдите под тем же сотрудником, чтобы отправить изменения', 401);
+    if (typeof offline.id !== 'string' || !uuid.test(offline.id)) fail('Некорректный номер операции');
+    if (name === 'checklist.photo' && !Buffer.isBuffer(photo)) fail('Фото не приложено');
+  }
+  const rollbackFiles = [];
+  let committing = false;
   const c = await pool.connect();
   try {
     await c.query('BEGIN'); await c.query('SELECT pg_advisory_xact_lock(42)');
     const today = (await c.query("SELECT to_char(current_date,'YYYY-MM-DD') d")).rows[0].d;
-    const x = { c, user, ip, today };
+    const x = { c, user, ip, today, photo, rollbackFiles };
     x.q = (s, p) => c.query(s, p).then(r => r.rows);
     x.D = n => addDay(today, n);
     x.off = d => (d == null ? null : Math.round((U(d) - U(today)) / 864e5));
     x.actor = user.role === 'client' ? 'Заказчик' : user.name;
     x.event = (pid, txt) => x.q("INSERT INTO timeline_events(property_id,event_date,event_time,actor,event_text,ip) VALUES($1,current_date,to_char(now(),'HH24:MI'),$2,$3,$4)", [pid, x.actor, txt, ip]);
     x.notify = (pid, kind, msg) => x.q("INSERT INTO notifications(property_id,kind,message,op_time) VALUES($1,$2,$3,to_char(now(),'HH24:MI'))", [pid, kind, msg]);
-    const result = await def.fn(x, args || {});
+    let fingerprint;
+    if (offline !== undefined) {
+      const [epoch] = await x.q("SELECT value FROM app_meta WHERE key='offline_epoch'");
+      if (offline.epoch !== epoch.value) fail('Данные на сервере были сброшены. Операцию из прежней очереди нельзя отправить', 409);
+      const hash = crypto.createHash('sha256').update(JSON.stringify([name, Object.entries(args || {}).sort()]));
+      if (photo) hash.update(photo);
+      fingerprint = hash.digest('hex');
+      const [receipt] = await x.q('SELECT fingerprint, result FROM offline_receipts WHERE user_id=$1 AND operation_id=$2', [user.uid, offline.id]);
+      if (receipt) {
+        if (receipt.fingerprint !== fingerprint) fail('Номер операции уже использован для других данных', 409);
+        await c.query('COMMIT');
+        return receipt.result;
+      }
+    }
+    const result = (await def.fn(x, args || {})) || null;
+    if (fingerprint) {
+      await x.q('INSERT INTO offline_receipts(user_id,operation_id,fingerprint,result) VALUES($1,$2,$3,$4)',
+        [user.uid, offline.id, fingerprint, JSON.stringify(result)]);
+    }
     await c.query("INSERT INTO app_meta(key,value) VALUES('version','1') ON CONFLICT (key) DO UPDATE SET value=(app_meta.value::int+1)::text");
+    committing = true;
     await c.query('COMMIT');
-    return result || null;
-  } catch (e) { await c.query('ROLLBACK').catch(() => {}); throw e; } finally { c.release(); }
+    return result;
+  } catch (e) {
+    await c.query('ROLLBACK').catch(() => {});
+    if (!committing) await Promise.allSettled(rollbackFiles.map(remove => remove()));
+    throw e;
+  } finally { c.release(); }
 }
 module.exports = { apply, Err, getProp: null };

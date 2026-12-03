@@ -47,7 +47,7 @@ const wrap = f => (req, res) => f(req, res).catch(e => {
   if (e instanceof Err) return res.status(e.code).json({ error: e.message });
   console.error(e); res.status(500).json({ error: 'Внутренняя ошибка сервера' });
 });
-const scope = u => ({ role: u.role, uid: u.uid, pid: u.pid, name: u.name });
+const scope = u => ({ role: u.role, uid: u.uid, pid: u.pid, name: u.name, exp: u.exp });
 
 app.get('/api/health', wrap(async (_, res) => {
   await pool.query('SELECT 1');
@@ -104,11 +104,17 @@ app.get(['/api/purchase-orders/:id', '/api/purchase-orders/:id/pdf'], auth.authe
   res.json(order);
 }));
 
-app.get('/api/state', auth.authenticate, wrap(async (req, res) => res.json(await loadState(scope(req.user)))));
+app.get('/api/state', auth.authenticate, wrap(async (req, res) => res.set('Cache-Control', 'no-store').json(await loadState(scope(req.user)))));
 app.get('/api/version', auth.authenticate, wrap(async (_, res) => res.json({ version: ((await q("SELECT value FROM app_meta WHERE key='version'"))[0] || {}).value || '0' })));
 app.post('/api/op', auth.authenticate, express.json({ limit: '1mb' }), wrap(async (req, res) => {
-  const { op, args } = req.body || {};
-  const result = await apply(req.user, req.ip2, String(op || ''), args);
+  const { op, args, offline } = req.body || {};
+  const result = await apply(req.user, req.ip2, String(op || ''), args, offline);
+  res.json({ result, state: await loadState(scope(req.user)) });
+}));
+app.post('/api/offline-checklist-photo', auth.authenticate, express.raw({ type: () => true, limit: '15mb' }), wrap(async (req, res) => {
+  const { property, k, i, id, epoch, owner } = req.query;
+  const result = await apply(req.user, req.ip2, 'checklist.photo', { property: +property, k, i: +i },
+    { id, epoch, owner: +owner }, req.body);
   res.json({ result, state: await loadState(scope(req.user)) });
 }));
 app.post('/api/files', auth.authenticate, express.raw({ type: () => true, limit: '15mb' }), wrap(files.upload));

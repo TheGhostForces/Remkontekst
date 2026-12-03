@@ -1,6 +1,7 @@
 -- РемКонтекст: схема БД (PostgreSQL 16). Выполняется сервером при старте, повторный запуск безопасен.
 
 CREATE TABLE IF NOT EXISTS app_meta (key text PRIMARY KEY, value text NOT NULL);
+INSERT INTO app_meta(key,value) VALUES('offline_epoch',gen_random_uuid()::text) ON CONFLICT DO NOTHING;
 
 -- 3. Сотрудники
 CREATE TABLE IF NOT EXISTS users (
@@ -230,6 +231,13 @@ ON CONFLICT DO NOTHING;
 -- ===== v2: вход, роли, файлы, смены, позиции заказов =====
 ALTER TABLE users ADD COLUMN IF NOT EXISTS login text UNIQUE;
 ALTER TABLE users ADD COLUMN IF NOT EXISTS password_hash text;
+CREATE TABLE IF NOT EXISTS offline_receipts (
+  user_id int NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  operation_id uuid NOT NULL,
+  fingerprint text NOT NULL,
+  result jsonb NOT NULL,
+  PRIMARY KEY (user_id, operation_id)
+);
 ALTER TABLE users ADD COLUMN IF NOT EXISTS hourly_rate numeric(10,2) NOT NULL DEFAULT 0;
 INSERT INTO users(id,full_name,role,phone) VALUES
  (8,'Сидоров Ю.','estimator','+7 495 100-00-08'),(9,'Тихонов В.','buyer','+7 495 100-00-09')

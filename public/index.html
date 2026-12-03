@@ -192,11 +192,15 @@ linear-gradient(var(--line) 1px,transparent 1px) 0 0/40px 40px,linear-gradient(9
 @media(prefers-reduced-motion:reduce){*{animation:none!important}}
 @media print{body *{visibility:hidden}.mod,.mod *{visibility:visible}.mod{position:fixed;inset:0;max-height:none;width:100%}.acts{display:none}}
 </style>
+<link rel="manifest" href="/manifest.webmanifest">
+<link rel="apple-touch-icon" href="/icons/proplus-192.png">
+<meta name="theme-color" content="#172a36">
 </head>
 <body>
 <div id="app" class="app"></div>
 <div id="modal"></div>
 <div id="toast"></div>
+<script src="/offline.js"></script>
 <script>
 'use strict';
 /* ===== утилиты ===== */
@@ -580,14 +584,15 @@ function vMobile(){
   const body=({feed:mFeed,obj:mObj,check:mCheck,stock:mStock,timer:mTimer})[M.screen]();
   const nav=[['feed','Объекты','home'],['obj','Задачи','list'],['stock','Склад','box'],['timer','Смена','clock']];
   const act=M.screen==='check'?'obj':M.screen;
-  return`<div class="stage"><div class="phone"><div class="pstat"><span>${clock()}</span><span class="pill ${navigator.onLine?'':'off'}">${ic('wifi',14)}${navigator.onLine?'Онлайн':'Нет сети'}</span></div>
-    <div class="pbody">${body}</div>
+  const connected=navigator.onLine&&!FIELD_DISCONNECTED;
+  return`<div class="stage"><div class="phone"><div class="pstat"><span>${clock()}</span><span class="pill ${connected?'':'off'}">${ic('wifi',14)}${connected?'Онлайн':'Нет связи'}</span></div>
+    <div class="pbody">${fieldQueueStatus()}${body}</div>
     <nav class="pnav">${nav.map(n=>`<button class="${act===n[0]?'on':''}" data-a="m" data-s="${n[0]}">${ic(n[2],24)}${n[1]}</button>`).join('')}</nav></div>
-    <aside class="hint"><h3>Как это работает</h3><ol><li>Откройте задачу «Электрика» на объекте «Ленина 10».</li><li>У каждого пункта нажмите камеру и сделайте снимок — только после этого можно поставить галочку.</li><li>«Сдать этап» спишет материалы и обновит график, склад и ленту в офисе.</li></ol>Фото загружается на сервер, а не хранится на телефоне.</aside></div>`}
+    <aside class="hint"><h3>Как это работает</h3><ol><li>Откройте задачу «Электрика» на объекте «Ленина 10».</li><li>У каждого пункта нажмите камеру и сделайте снимок — только после этого можно поставить галочку.</li><li>«Сдать этап» спишет материалы и обновит график, склад и ленту в офисе.</li></ol>Без сети фото и отметки ждут отправки на этом устройстве.</aside></div>`}
 function mFeed(){const Ls=DB.objs;const od=Ls.reduce((a,o)=>a+overdue(o).length,0);
   return`<div class="ptitle"><h1>Мои объекты</h1><button class="round" data-a="voice" aria-label="Голосовой ввод">${ic('mic',24)}</button></div>
   <div class="alertbig"><div class="n ${od?'':'zero'}">${od}</div><div><b>Сегодня просрочено задач</b><div class="muted sm">${od?'Откройте объект, чтобы увидеть какие':'Всё идёт по графику'}</div></div></div>
-  ${Ls.map(o=>`<div class="mcard"><div class="hd"><b style="font-size:16px">${esc(short(o))}</b><span class="sp"></span>${chip(o)}</div><div class="muted sm">${esc(o.type)} · ${esc(o.client)}</div>${ribbon(o)}
+  ${Ls.map(o=>`<div class="mcard"><div class="hd"><b style="font-size:16px">${esc(short(o))}</b><span class="sp"></span>${chip(o)}</div><div class="muted sm">${esc(o.type)}${o.client?' · '+esc(o.client):''}</div>${ribbon(o)}
     <div class="hd sm"><span class="muted">Готово ${prog(o)}%</span><span class="sp"></span>${overdue(o).length?`<span style="color:var(--alarm);font-weight:600">просрочено: ${overdue(o).length}</span>`:''}</div>
     <div class="hd"><button class="mbtn" style="min-height:46px;font-size:15px" data-a="mOpen" data-id="${o.id}">Открыть</button><button class="mbtn ok" style="min-height:46px;font-size:15px" data-a="mShift" data-id="${o.id}">Начать смену</button></div></div>`).join('')}
   <button class="mbtn dng" data-a="sos">SOS / Авария</button>`}
@@ -603,7 +608,7 @@ function mCheck(){const o=MO(),t=TK(o,M.taskK);if(!t)return mObj();
   return`<div class="ptitle"><button class="round sm" style="background:var(--card);color:var(--ink);border:1px solid var(--line)" data-a="m" data-s="obj" aria-label="Назад">${ic('back',20)}</button><h1>${t.n}</h1></div>
   <div class="muted sm">${esc(short(o))} · пока всё не отмечено с фото, этап не сдать</div>
   ${lock?`<div class="banner warn" style="margin:0">${ic('lock')}<span class="sm">Сначала закройте: ${t.after.filter(k=>TK(o,k).status!=='done').map(k=>TK(o,k).n).join(', ')}</span></div>`:''}
-  ${t.cl.map((c,i)=>`<div class="cl"><button class="cb ${c.done?'on':''}" data-a="chk" data-i="${i}" ${c.photo&&!lock?'':'disabled'} aria-label="Отметить">${ic('check',18)}</button><span style="flex:1">${c.t}</span><button class="cm ${c.photo?'on':''}" data-a="cam" data-i="${i}" aria-label="Сделать фото" ${lock?'disabled':''} style="${c.photoId?'padding:0;overflow:hidden':''}">${c.photoId?`<img src="/api/files/${c.photoId}" alt="" style="width:100%;height:100%;object-fit:cover">`:ic('cam',20)}</button></div>`).join('')}
+  ${t.cl.map((c,i)=>`<div class="cl"><button class="cb ${c.done?'on':''}" data-a="chk" data-i="${i}" ${c.photo&&!lock?'':'disabled'} aria-label="Отметить">${ic('check',18)}</button><span style="flex:1">${c.t}</span><button class="cm ${c.photo?'on':''}" data-a="cam" data-i="${i}" aria-label="Сделать фото" ${lock?'disabled':''} style="${c.pendingPhoto||c.photoId?'padding:0;overflow:hidden':''}">${c.pendingPhoto||c.photoId?`<img src="${c.pendingPhoto||'/api/files/'+c.photoId}" alt="" style="width:100%;height:100%;object-fit:cover">`:ic('cam',20)}</button></div>`).join('')}
   <button class="mbtn ok" data-a="submit" ${ok&&!lock?'':'disabled'}>Сдать этап</button>`}
 function mStock(){const o=MO();const b=ST.obj[o.id]||{};
   return`<div class="ptitle"><h1>Склад на объекте</h1></div><div class="hd sm">${DB.objs.map(x=>`<button class="btn sm ${x.id===o.id?'pri':''}" data-a="mOpen" data-id="${x.id}" data-to="stock">${esc(short(x))}</button>`).join('')}</div>
@@ -626,6 +631,7 @@ const closeBtn=`<button class="btn" data-a="close">Закрыть</button>`;
 
 /* ===== связь с сервером ===== */
 let VER=null;
+let FIELD_STATE=null,FIELD_QUEUE=[],FIELD_SYNC=false,FIELD_DISCONNECTED=false,FIELD_OFFLINE_READY=false;
 const HDR={'Content-Type':'application/json','X-RK':'1'};
 function applyState(s){
   const [y,m,d]=s.today.split('-').map(Number);TODAY=new Date(y,m-1,d);
@@ -637,12 +643,124 @@ function applyState(s){
   M.prev=ME.todaySec;M.shift=ME.shift?{t0:Date.now()-ME.shift.sec*1000,objId:ME.shift.property}:null;if(!M.shift)M.out=false;
 }
 async function api(path,opt){const r=await fetch(path,{...opt,headers:{...HDR,...(opt&&opt.headers)}});let j=null;try{j=await r.json()}catch(e){}return{r,j}}
-async function load(){const{r,j}=await api('/api/state');if(r.status===401){ME=null;return false}if(!r.ok)throw new Error('state');applyState(j);return true}
+async function showForemanState(){
+  const state=FIELD_STATE;
+  if(!state)return;
+  const entries=window.ForemanOffline?await ForemanOffline.list(state.me.id):[];
+  if(FIELD_STATE!==state||ME?.id!==state.me.id)return;
+  FIELD_QUEUE=entries;
+  applyState(window.ForemanOffline?ForemanOffline.project(state,entries):state);
+}
+
+async function startState(state){
+  applyState(state);
+  FIELD_STATE=state.me.role==='foreman'?state:null;
+  FIELD_QUEUE=[];
+  FIELD_OFFLINE_READY=false;
+  if(!window.ForemanOffline)return;
+  try{
+    if(FIELD_STATE){
+      await ForemanOffline.remember(state);
+      await showForemanState();
+      FIELD_OFFLINE_READY=true;
+    }else{
+      await ForemanOffline.forget();
+    }
+  }catch{}
+}
+
+async function load(){
+  const {r,j}=await api('/api/state');
+  if(r.status===401){
+    ME=null;ROLE=null;FIELD_STATE=null;FIELD_QUEUE=[];
+    try{await window.ForemanOffline?.forget()}catch{}
+    return false;
+  }
+  if(!r.ok||!j?.me)throw new Error('state');
+  FIELD_DISCONNECTED=false;
+  await startState(j);
+  return true;
+}
+
+async function queueForeman(name,args,photo){
+  const state=FIELD_STATE;
+  if(!state?.offline||state.offline.expiresAt<=Date.now()){
+    toast('Для продолжения войдите снова при наличии связи',1);
+    return null;
+  }
+  const offline={id:crypto.randomUUID(),owner:state.me.id,epoch:state.offline.epoch};
+  try{
+    await ForemanOffline.add({offline,owner:offline.owner,name,args,photo});
+  }catch{
+    toast('На устройстве не удалось сохранить изменение',1);
+    return null;
+  }
+  try{await showForemanState()}catch{}
+  void syncForeman();
+  return {queued:true};
+}
+
+async function syncForeman(){
+  if(FIELD_SYNC||!FIELD_OFFLINE_READY||!FIELD_STATE||!navigator.onLine)return;
+  FIELD_SYNC=true;
+  const owner=FIELD_STATE.me.id;
+  const send=async()=>{
+    for(const entry of await ForemanOffline.list(owner)){
+      if(FIELD_STATE?.me.id!==owner||!navigator.onLine||entry.error)break;
+      try{
+        const {args,offline,name,photo}=entry;
+        const signal=typeof AbortSignal.timeout==='function'?AbortSignal.timeout(15000):undefined;
+        const response=photo
+          ?await api('/api/offline-checklist-photo?'+new URLSearchParams({...args,...offline}),{
+            method:'POST',body:photo,signal,headers:{'Content-Type':photo.type||'application/octet-stream'},
+          })
+          :await api('/api/op',{method:'POST',signal,body:JSON.stringify({op:name,args,offline})});
+        if(FIELD_STATE?.me.id!==owner)break;
+        if(response.r.status===401){
+          ME=null;ROLE=null;FIELD_STATE=null;FIELD_QUEUE=[];
+          L.err='Войдите под тем же сотрудником, чтобы отправить сохранённые изменения';
+          await ForemanOffline.forget();
+          break;
+        }
+        if(!response.r.ok){
+          if(response.r.status>=500||response.r.status===429)FIELD_DISCONNECTED=true;
+          else await ForemanOffline.update({...entry,error:response.j?.error||'Сервер отклонил изменение'});
+          break;
+        }
+        if(response.j?.state?.me.id!==owner)break;
+        const state=response.j.state;
+        await ForemanOffline.acknowledge(state,entry.sequence);
+        FIELD_STATE=state;
+        FIELD_DISCONNECTED=false;
+      }catch{
+        FIELD_DISCONNECTED=true;
+        break;
+      }
+    }
+  };
+  try{
+    if(navigator.locks)await navigator.locks.request('remkontekst-foreman-'+owner,send);
+    else await send();
+    await showForemanState();
+    render();
+  }catch{}finally{FIELD_SYNC=false}
+}
+
+function fieldQueueStatus(){
+  if(!FIELD_QUEUE.length)return '';
+  const count=FIELD_QUEUE.length;
+  const error=FIELD_QUEUE[0].error;
+  if(error)return `<div class="banner warn" role="status"><div><b>Синхронизация остановлена</b><div class="sm">${esc(error)} · в очереди ${count}</div>
+    <div class="hd" style="margin-top:8px"><button class="btn sm" data-a="retryField">Повторить</button><button class="btn sm" data-a="discardField">Удалить эту операцию</button></div></div></div>`;
+  return `<div class="banner warn" role="status">Ожидают подтверждения сервера: ${count}</div>`;
+}
 async function op(name,args){
+  if(ROLE==='foreman'&&FIELD_OFFLINE_READY&&['checklist.toggle','task.complete','stock.writeoff'].includes(name))return queueForeman(name,args);
   try{const{r,j}=await api('/api/op',{method:'POST',body:JSON.stringify({op:name,args})});
     if(r.status===401){ME=null;render();toast('Сессия истекла. Войдите снова',1);return null}
     if(!r.ok){toast((j&&j.error)||'Ошибка',1);return null}
-    applyState(j.state);return j.result||{}}
+    if(j.state.me.role==='foreman')await startState(j.state);else applyState(j.state);
+    return j.result||{}}
   catch(e){toast('Нет связи с сервером',1);return null}}
 function shrink(file,max=1600){return new Promise(res=>{
   const img=new Image(),u=URL.createObjectURL(file);
@@ -683,10 +801,33 @@ async function act(a,d){
   case'fillc':L.tab='client';render();$('#l_con').value=d.c;$('#l_code').value=d.k;return;
   case'loginStaff':case'loginClient':{
     L.busy=true;const body=a==='loginStaff'?{login:$('#l_login').value,password:$('#l_pw').value}:{contract:$('#l_con').value,code:$('#l_code').value};
-    const x=await api(a==='loginStaff'?'/api/login':'/api/client-login',{method:'POST',body:JSON.stringify(body)});L.busy=false;
+    let x;
+    try{x=await api(a==='loginStaff'?'/api/login':'/api/client-login',{method:'POST',body:JSON.stringify(body)})}
+    catch{L.busy=false;L.err='Для входа нужна связь с сервером';break}
+    L.busy=false;
     if(!x.r.ok){L.err=(x.j&&x.j.error)||'Не удалось войти';break}
-    L.err='';try{await load();S.screen=(NAVROLE[ROLE]||['dash'])[0];M.screen='feed'}catch(e){L.err='Не удалось загрузить данные'}break}
-  case'logout':await api('/api/logout',{method:'POST'});ME=null;ROLE=null;DB.objs=[];break;
+    L.err='';try{await load();S.screen=(NAVROLE[ROLE]||['dash'])[0];M.screen='feed';void syncForeman()}catch(e){L.err='Не удалось загрузить данные'}break}
+  case'logout':{
+    if(FIELD_SYNC){toast('Дождитесь завершения синхронизации',1);return}
+    const pending=ROLE==='foreman'&&window.ForemanOffline?await ForemanOffline.list(ME.id):[];
+    if(pending.length&&!confirm('Удалить все неподтверждённые операции на этом устройстве и выйти?'))return;
+    try{
+      const response=await api('/api/logout',{method:'POST'});
+      if(!response.r.ok)throw new Error('logout');
+      for(const entry of pending)await ForemanOffline.remove(entry.sequence);
+      await window.ForemanOffline?.forget();
+    }catch{toast('Для выхода нужна связь с сервером',1);return}
+    ME=null;ROLE=null;FIELD_STATE=null;FIELD_QUEUE=[];DB.objs=[];break}
+  case'retryField':case'discardField':{
+    const entry=FIELD_QUEUE[0];
+    if(!entry?.error||FIELD_SYNC)return;
+    if(a==='discardField'){
+      if(!confirm('Удалить это изменение из очереди?'))return;
+      await ForemanOffline.remove(entry.sequence);
+    }else await ForemanOffline.update({...entry,error:undefined});
+    await showForemanState();
+    if(!FIELD_QUEUE.length&&navigator.onLine){try{await load()}catch{}}
+    void syncForeman();break}
   case'reset':if(confirm('Вернуть демо-данные? Все изменения и загруженные файлы будут удалены.')){const x=await api('/api/reset',{method:'POST'});if(!x.r.ok)toast(x.j.error,1);else{await load();toast('Демо-данные восстановлены')}}break;
   case'bell':modal(`<h2>Уведомления</h2>${DB.notes.length?DB.notes.map(n=>`<div class="hd" style="padding:8px 0;border-bottom:1px solid var(--line);align-items:flex-start"><span style="color:${n.kind==='sos'?'var(--alarm)':n.kind==='warn'?'var(--rough)':'var(--mute)'}">${ic(n.kind==='info'?'bell':'alert')}</span><div style="flex:1">${esc(n.txt)}</div><span class="muted sm">${n.h}</span></div>`).join(''):'<div class="empty">Новых уведомлений нет</div>'}<div class="acts">${DB.notes.length&&isStaff()?'<button class="btn" data-a="clearN">Очистить</button>':''}${closeBtn}</div>`);return;
   case'clearN':await op('notifications.clear');modal('');break;
@@ -748,20 +889,33 @@ async function act(a,d){
   case'mOpen':M.objId=+d.id;M.screen=d.to||'obj';break;
   case'mTask':M.taskK=d.k;M.screen='check';break;
   case'cam':{const mo=MO(),t=TK(mo,M.taskK);if(!canStart(mo,t))return;
-    const f=await pickFile('image/*',true);if(!f)return;toast('Загружаем фото…');
-    try{const id=await upload(await shrink(f),{property:mo.id,kind:'photo'});if(!await op('checklist.photo',{property:mo.id,k:M.taskK,i:+d.i,fileId:id}))return;toast('Фото загружено')}catch(e){toast(e.message,1);return}break}
-  case'chk':if(!await op('checklist.toggle',{property:MO().id,k:M.taskK,i:+d.i}))return;break;
-  case'submit':if(!await op('task.complete',{property:MO().id,k:M.taskK}))return;toast('Этап сдан. Материалы списаны');M.screen='obj';break;
+    const f=await pickFile('image/*',true);if(!f)return;
+    try{
+      const photo=await shrink(f),args={property:mo.id,k:t.k,i:+d.i};
+      if(FIELD_OFFLINE_READY){
+        if(!await queueForeman('checklist.photo',args,photo))return;
+        toast('Фото сохранено для отправки');
+      }else{
+        const id=await upload(photo,{property:mo.id,kind:'photo'});
+        if(!await op('checklist.photo',{...args,fileId:id}))return;
+        toast('Фото загружено');
+      }
+    }catch(e){toast(e.message,1);return}break}
+  case'chk':{
+    const o=MO(),t=TK(o,M.taskK),i=+d.i;
+    if(!await op('checklist.toggle',{property:o.id,k:t.k,i,done:!t.cl[i].done}))return;break}
+  case'submit':r=await op('task.complete',{property:MO().id,k:M.taskK});if(!r)return;
+    toast(r.queued?'Сдача этапа ожидает подтверждения':'Этап сдан. Материалы списаны');M.screen='obj';break;
   case'mShift':M.objId=+d.id;M.screen='timer';break;
   case'loc':M.loc=d.v;break;
-  case'shiftBtn':{const mo=MO();const p=await getPos(mo);
+  case'shiftBtn':{if(!navigator.onLine||FIELD_DISCONNECTED){toast('Для отметки смены нужна связь с сервером',1);return}const mo=MO();const p=await getPos(mo);
     if(!M.shift){r=await op('shift.start',{property:mo.id,lat:p.lat,lng:p.lng});if(!r)return;M.out=!r.inZone;toast(r.inZone?'Смена началась':`Вы в ${r.dist} м от объекта (допустимо 200). Руководство уведомлено`,!r.inZone)}
     else{r=await op('shift.end',{lat:p.lat,lng:p.lng});if(!r)return;toast('Смена завершена: '+hms(shiftSec()))}
     break}
-  case'sos':modal(`<h2>SOS / Авария</h2><p>Всем в офисе, включая директора, придёт уведомление с адресом и геопозицией.</p><div class="acts">${closeBtn}<button class="btn dng" data-a="sosGo">Отправить сигнал</button></div>`);return;
+  case'sos':if(!navigator.onLine||FIELD_DISCONNECTED){toast('Для отправки SOS нужна связь с сервером',1);return}modal(`<h2>SOS / Авария</h2><p>Всем в офисе, включая директора, придёт уведомление с адресом и геопозицией.</p><div class="acts">${closeBtn}<button class="btn dng" data-a="sosGo">Отправить сигнал</button></div>`);return;
   case'sosGo':{const mo=MO();const p=await getPos(mo);if(!await op('sos',{property:mo.id,lat:p.lat,lng:p.lng}))return;modal('');toast('Сигнал отправлен в офис');break}
   case'wo':case'woAll':r=await op('stock.writeoff',{property:MO().id,item:+d.id,all:a==='woAll'});if(!r)return;if(r.zero)toast('Остаток 0');break;
-  case'scan':{const b=ST.obj[MO().id]||{};modal(`<h2>Инвентаризация</h2><p class="muted sm">Пересчитайте материалы на объекте и введите фактическое количество. Расхождения с учётом будут записаны.</p>${ITEMS.filter(i=>b[i.id]!==undefined).map(i=>`<div class="hd" style="margin:8px 0"><span style="flex:1">${i.n}<div class="muted sm">по учёту: ${num(b[i.id])} ${i.unit}</div></span><input class="inp num" type="number" min="0" step="0.1" data-count="${i.id}" value="${num(b[i.id])}" aria-label="Факт"></div>`).join('')}<div class="acts">${closeBtn}<button class="btn pri" data-a="scanGo">Сверить</button></div>`);return}
+  case'scan':{if(FIELD_QUEUE.length){toast('Сначала синхронизируйте изменения по складу',1);return}const b=ST.obj[MO().id]||{};modal(`<h2>Инвентаризация</h2><p class="muted sm">Пересчитайте материалы на объекте и введите фактическое количество. Расхождения с учётом будут записаны.</p>${ITEMS.filter(i=>b[i.id]!==undefined).map(i=>`<div class="hd" style="margin:8px 0"><span style="flex:1">${i.n}<div class="muted sm">по учёту: ${num(b[i.id])} ${i.unit}</div></span><input class="inp num" type="number" min="0" step="0.1" data-count="${i.id}" value="${num(b[i.id])}" aria-label="Факт"></div>`).join('')}<div class="acts">${closeBtn}<button class="btn pri" data-a="scanGo">Сверить</button></div>`);return}
   case'scanGo':{const counts=[...document.querySelectorAll('[data-count]')].map(e=>({item:+e.dataset.count,qty:e.value}));r=await op('inventory.check',{property:MO().id,counts});if(!r)return;
     modal(`<h2>Сверка завершена</h2>${r.diffs.length?r.diffs.map(x=>`<div class="hd" style="padding:6px 0"><span style="flex:1">${ITEMS.find(i=>i.id===x.item).n}</span><span>учёт ${num(x.system)} → факт ${num(x.counted)}</span></div>`).join(''):'<p>Расхождений с учётом нет.</p>'}<div class="acts"><button class="btn pri" data-a="close">Готово</button></div>`);break}
   case'voice':modal(`<h2>Голосовой ввод</h2><p class="muted sm">Скажите, например: «Добавь в закупку 5 мешков ротбанда».</p><div class="fld"><input class="inp" id="vtext" placeholder="Текст команды"></div><div class="acts">${closeBtn}<button class="btn" data-a="mic">${ic('mic')}Говорить</button><button class="btn pri" data-a="voiceGo">Добавить</button></div>`);return;
@@ -804,15 +958,40 @@ document.addEventListener('pointerup',async()=>{if(!drag)return;const d=drag;dra
   if(!await op('task.setDuration',{property:O().id,k:d.t.k,dur:d.t.dur}))await load();render()});
 setInterval(()=>{const w=$('#wt');if(w)w.textContent=hms(shiftSec())},1000);
 /* несколько пользователей: подтягиваем чужие изменения, когда сами ничего не правим */
-setInterval(async()=>{if(!ME||document.querySelector('#modal .ov')||/INPUT|SELECT|TEXTAREA/.test((document.activeElement||{}).tagName||''))return;
-  try{const{r,j}=await api('/api/version');if(r.status===401){ME=null;render();return}if(j&&j.version!==VER){await load();render()}}catch(e){}},5000);
-window.addEventListener('online',()=>render());window.addEventListener('offline',()=>render());
+setInterval(async()=>{
+  if(ROLE==='foreman'&&FIELD_QUEUE.length){if(!FIELD_QUEUE[0].error)void syncForeman();return}
+  if(!ME||!navigator.onLine||document.querySelector('#modal .ov')||/INPUT|SELECT|TEXTAREA/.test((document.activeElement||{}).tagName||''))return;
+  try{
+    const {r,j}=await api('/api/version');
+    if(r.status===401||j?.version!==VER){await load();render()}
+    else if(r.ok&&FIELD_DISCONNECTED){FIELD_DISCONNECTED=false;render()}
+  }catch{if(ROLE==='foreman'&&!FIELD_DISCONNECTED){FIELD_DISCONNECTED=true;render()}}
+},5000);
+window.addEventListener('online',async()=>{
+  if(FIELD_QUEUE.length){render();void syncForeman();return}
+  if(!ME){render();return}
+  try{await load()}catch{}
+  render();
+});
+window.addEventListener('offline',()=>{FIELD_DISCONNECTED=true;render()});
 
 (async()=>{
   render();
   try{HINT=await (await fetch('/api/health')).json()}catch(e){}
-  try{await load()}catch(e){toast('Нет связи с сервером',1)}
-  render()})();
+  try{await load()}catch{
+    FIELD_DISCONNECTED=true;
+    try{
+      FIELD_STATE=await window.ForemanOffline?.restore();
+      if(FIELD_STATE){applyState(FIELD_STATE);await showForemanState();FIELD_OFFLINE_READY=true}
+      else toast('Для первого входа нужна связь с сервером',1);
+    }catch{toast('Нет связи с сервером',1)}
+  }
+  render();
+  if(!FIELD_DISCONNECTED)void syncForeman();
+  if(window.isSecureContext&&'serviceWorker' in navigator){
+    navigator.serviceWorker.register('/sw.js').catch(()=>{});
+  }
+})();
 
 </script>
 </body>

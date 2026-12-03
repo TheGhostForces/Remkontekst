@@ -15,6 +15,8 @@ async function seedDatabase(st) {
     const sups = Object.fromEntries((await c.query('SELECT id, name FROM suppliers')).rows.map(r => [r.name, r.id]));
     await c.query('TRUNCATE clients, warehouse_inventory, purchase_orders, cart_items, notifications, files RESTART IDENTITY CASCADE');
     await c.query('DELETE FROM items WHERE id >= 100');
+    await c.query('TRUNCATE offline_receipts');
+    await c.query("UPDATE app_meta SET value=gen_random_uuid()::text WHERE key='offline_epoch'");
     const ins = (sql, p) => c.query(sql, p);
 
     const wk = new Map(); let wi = 100;

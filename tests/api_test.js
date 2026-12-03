@@ -1,3 +1,4 @@
+const { randomUUID } = require('node:crypto');
 const B=process.env.BASE||'http://localhost:3000';
 let pass=0,bad=0;const ok=(n,c,x)=>{c?pass++:(bad++,console.log('FAIL',n,x||''))};
 class C{constructor(){this.ck=''}
@@ -5,7 +6,7 @@ class C{constructor(){this.ck=''}
   const sc=r.headers.get('set-cookie');if(sc)this.ck=sc.split(';')[0];let j=null;try{j=await r.json()}catch{}return{s:r.status,j,r}}
  login(l,p=process.env.DEMO_PASSWORD||'remkontekst'){return this.req('POST','/api/login',{login:l,password:p})}
  st(){return this.req('GET','/api/state').then(r=>r.j)}
- op(op,args){return this.req('POST','/api/op',{op,args})}}
+ op(op,args,offline){return this.req('POST','/api/op',{op,args,offline})}}
 const JPEG=Buffer.concat([Buffer.from([0xFF,0xD8,0xFF,0xE0]),Buffer.alloc(40,1)]);
 (async()=>{
  const anon=new C();ok('anon state 401',(await anon.req('GET','/api/state')).s===401);
@@ -16,6 +17,8 @@ const JPEG=Buffer.concat([Buffer.from([0xFF,0xD8,0xFF,0xE0]),Buffer.alloc(40,1)]
  const leb=new C();await leb.login('lebedeva');const sl=await leb.st();ok('other manager separate',sl.objs.every(o=>o.mgr==='Лебедева Н.'));
  ok('manager cannot touch foreign object',(await orl.op('property.setArea',{property:4,area:60})).s===403);
  const gro=new C();await gro.login('gromov');const sg=await gro.st();ok('foreman sees own',sg.objs.map(o=>o.id).join()==='1,2',sg.objs.map(o=>o.id));
+ const offline=()=>({id:randomUUID(),owner:sg.me.id,epoch:sg.offline?.epoch});
+ ok('offline epoch and expiry only for foreman',typeof sg.offline?.epoch==='string'&&sg.offline.expiresAt>Date.now()&&so.offline===undefined);
  ok('foreman has no PO/central stock',sg.po.length===0&&!sg.ST.central[1]);
  ok('foreman cannot edit estimate',(await gro.op('estimate.line.update',{id:1018,qty:1})).s===403);
  ok('foreman other object forbidden',(await gro.op('task.start',{property:3,k:'dem'})).s===403);
@@ -37,9 +40,23 @@ const JPEG=Buffer.concat([Buffer.from([0xFF,0xD8,0xFF,0xE0]),Buffer.alloc(40,1)]
  ok('attach photo',(await gro.op('checklist.photo',{property:1,k:'el',i:3,fileId:up.j.id})).s===200);
  const dl=await gro.req('GET','/api/files/'+up.j.id);ok('download own file',dl.s===200||dl.r.headers.get('content-type')==='image/jpeg');
  ok('other foreman cannot download',(await(async()=>{const f=new C();await f.login('fomin');return f.req('GET','/api/files/'+up.j.id)})()).s===404);
- ok('toggle ok',(await gro.op('checklist.toggle',{property:1,k:'el',i:3})).s===200);
+ const pic=offline();
+ const offlinePhoto='/api/offline-checklist-photo?'+new URLSearchParams({property:1,k:'el',i:3,...pic});
+ const postPhoto=()=>gro.req('POST',offlinePhoto,null,JPEG,{'Content-Type':'image/jpeg'});
+ const savedPhoto=await postPhoto();
+ const replayPhoto=await postPhoto();
+ const savedChecklist=(savedPhoto.j?.state?.objs||[]).find(o=>o.id===1)?.tasks.find(t=>t.k==='el')?.cl[3];
+ const replayChecklist=(replayPhoto.j?.state?.objs||[]).find(o=>o.id===1)?.tasks.find(t=>t.k==='el')?.cl[3];
+ ok('offline photo retries exactly once',savedPhoto.s===200&&replayPhoto.s===200&&savedChecklist?.photoId!==up.j.id&&savedChecklist?.photoId===replayChecklist?.photoId&&savedPhoto.j?.state.version===replayPhoto.j?.state.version);
+ const check=offline(), checkArgs={property:1,k:'el',i:3,done:true};
+ ok('offline checklist update succeeds',(await gro.op('checklist.toggle',checkArgs,check)).s===200);
+ r=await gro.op('checklist.toggle',checkArgs,check);
+ ok('retry keeps check marked',r.s===200&&r.j.state.objs[0].tasks.find(t=>t.k==='el').cl[3].done);
  const before=(await gro.st()).ST.obj[1];
- r=await gro.op('task.complete',{property:1,k:'el'});ok('complete ok',r.s===200,r.j);
+ const submit=offline();
+ r=await gro.op('task.complete',{property:1,k:'el'},submit);ok('complete ok',r.s===200,r.j);
+ const repeated=await gro.op('task.complete',{property:1,k:'el'},submit);
+ ok('offline task completion is replayable without changes',repeated.s===200&&repeated.j.state.version===r.j.state.version);
  const after=r.j.state.ST.obj[1];ok('auto write-off cable',after[2]===0&&before[2]===40,[before[2],after[2]]);
  ok('state: el done, sh startable',r.j.state.objs[0].tasks.find(t=>t.k==='el').status==='done');
  ok('cannot start before deps',(await gro.op('task.start',{property:1,k:'lam'})).s===400);
@@ -53,7 +70,12 @@ const JPEG=Buffer.concat([Buffer.from([0xFF,0xD8,0xFF,0xE0]),Buffer.alloc(40,1)]
  ok('geofence and locked hourly rate appear in timesheet',so2.shifts?.some(s=>s.property===1&&s.outEnd&&s.rate===450&&s.seconds>=0));
  ok('manager timesheet stays within assigned properties',so2.shifts?.every(s=>so2.objs.some(o=>o.id===s.property)));
  for(const c of [cl,gro]){const state=await c.st();ok('restricted role has no finance or timesheet',state.shifts===undefined&&state.objs.every(o=>o.finance===undefined));}
- r=await gro.op('stock.writeoff',{property:1,item:1});ok('manual write-off succeeds',r.s===200,r.j);
+ const writeoff=offline(), useMaterial={property:1,item:1};
+ r=await gro.op('stock.writeoff',useMaterial,writeoff);ok('manual write-off succeeds',r.s===200,r.j);
+ const replayWriteoff=await gro.op('stock.writeoff',useMaterial,writeoff);
+ ok('offline write-off retries without deducting twice',replayWriteoff.s===200&&replayWriteoff.j.state.ST.obj[1][1]===r.j.state.ST.obj[1][1]);
+ ok('offline ID cannot carry different arguments',(await gro.op('stock.writeoff',{...useMaterial,all:true},writeoff)).s===409);
+ ok('offline queue cannot target an old dataset',(await gro.op('stock.writeoff',useMaterial,{...offline(),epoch:randomUUID()})).s===409);
  ok('actual material costs include manual write-off',(await orl.st()).objs.find(o=>o.id===1)?.finance?.materials===report?.materials+560);
  // смета
  ok('estimator edits',await(async()=>{const e=new C();await e.login('sidorov');const a=await e.op('property.setArea',{property:1,area:60});const s=a.j.state;return a.s===200&&s.objs.length===6&&s.objs[0].est[0].qty===60})());

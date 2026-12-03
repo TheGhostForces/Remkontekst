@@ -4,7 +4,7 @@ COPY server/package*.json ./
 RUN npm ci --omit=dev
 COPY server/ ./
 COPY public ./public
-ENV NODE_ENV=production PORT=3000
-EXPOSE 3000
+RUN mkdir -p /data/uploads && chown -R node:node /data
+ENV NODE_ENV=production PORT=3000 UPLOAD_DIR=/data/uploads
 USER node
 CMD ["node", "index.js"]

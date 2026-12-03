@@ -1,0 +1,95 @@
+'use strict';
+/* Чтение: таблицы -> модель интерфейса, с учётом роли пользователя. */
+const { pool } = require('./db');
+const q = (s, p) => pool.query(s, p).then(r => r.rows);
+const U = s => { const [y, m, d] = String(s).split('-').map(Number); return Date.UTC(y, m - 1, d); };
+const by = (rows, key) => rows.reduce((m, r) => ((m[r[key]] = m[r[key]] || []).push(r), m), {});
+const OFFICE = ['director', 'manager', 'estimator', 'accountant', 'buyer'];
+
+async function loadState(scope) {
+  const today = (await q("SELECT to_char(current_date,'YYYY-MM-DD') d"))[0].d;
+  const off = d => (d == null ? null : Math.round((U(d) - U(today)) / 864e5));
+  const office = OFFICE.includes(scope.role), isClient = scope.role === 'client';
+  let where = 'TRUE', par = [];
+  if (scope.role === 'manager') { where = 'p.manager_id=$1'; par = [scope.uid]; }
+  else if (scope.role === 'foreman') { where = 'p.foreman_id=$1'; par = [scope.uid]; }
+  else if (isClient) { where = 'p.id=$1'; par = [scope.pid]; }
+  const props = await q(`SELECT p.*, c.full_name client, c.phone, c.email, um.full_name mgr, uf.full_name foreman
+    FROM properties p JOIN clients c ON c.id=p.client_id LEFT JOIN users um ON um.id=p.manager_id LEFT JOIN users uf ON uf.id=p.foreman_id
+    WHERE ${where} ORDER BY p.id`, par);
+  const ids = props.map(p => p.id);
+  const poRoles = ['director', 'manager', 'accountant', 'buyer'].includes(scope.role);
+  const [tasks, deps, reps, ests, lines, pays, photos, tl, claims, crs, docs, tx, notes, cart, pos, inv, items, sups, ver, open, todaySec, me] = await Promise.all([
+    q('SELECT t.*, u.full_name owner FROM tasks t LEFT JOIN users u ON u.id=t.assignee_id WHERE t.property_id=ANY($1) ORDER BY t.id', [ids]),
+    q('SELECT d.task_id, t.stage_key FROM task_dependencies d JOIN tasks t ON t.id=d.depends_on_id WHERE t.property_id=ANY($1) ORDER BY d.depends_on_id', [ids]),
+    q('SELECT r.task_id, r.checklist_data FROM daily_reports r JOIN tasks t ON t.id=r.task_id WHERE t.property_id=ANY($1)', [ids]),
+    q('SELECT * FROM estimates WHERE property_id=ANY($1) ORDER BY id', [ids]),
+    q(`SELECT l.*, e.property_id, i.unit, u.full_name crew FROM estimate_lines l JOIN estimates e ON e.id=l.estimate_id AND e.status='active'
+       JOIN items i ON i.id=l.item_id LEFT JOIN users u ON u.id=l.crew_id WHERE e.property_id=ANY($1) ORDER BY l.id`, [ids]),
+    q('SELECT * FROM payments WHERE property_id=ANY($1) ORDER BY property_id, payment_no', [ids]),
+    q('SELECT * FROM property_photos WHERE property_id=ANY($1) ORDER BY id', [ids]),
+    q('SELECT * FROM timeline_events WHERE property_id=ANY($1) ORDER BY id DESC', [ids]),
+    q('SELECT * FROM claims WHERE property_id=ANY($1) ORDER BY id', [ids]),
+    q('SELECT * FROM change_requests WHERE property_id=ANY($1)', [ids]),
+    q("SELECT id, property_id, title, mime, size, created_at::date::text d FROM files WHERE kind='document' AND property_id=ANY($1) ORDER BY id", [ids]),
+    isClient ? [] : q(`SELECT t.*, u.full_name who FROM transactions t LEFT JOIN users u ON u.id=t.author_id WHERE t.property_id=ANY($1) ORDER BY t.id DESC LIMIT 300`, [ids]),
+    isClient ? [] : q('SELECT * FROM notifications WHERE property_id=ANY($1) OR ($2 AND property_id IS NULL) ORDER BY id DESC LIMIT 100', [ids, office]),
+    isClient ? [] : q(`SELECT c.* FROM cart_items c WHERE ${office ? 'TRUE' : 'c.author=$1'} ORDER BY c.id`, office ? [] : [scope.name]),
+    poRoles ? q(`SELECT o.*, s.name sup, u.full_name author FROM purchase_orders o JOIN suppliers s ON s.id=o.supplier_id LEFT JOIN users u ON u.id=o.author_id ORDER BY o.id DESC`) : [],
+    isClient ? [] : q("SELECT * FROM warehouse_inventory WHERE (location_type='object' AND location_id=ANY($1)) OR ($2 AND location_type IN ('central','transit')) ORDER BY id", [ids, office]),
+    q("SELECT i.*, s.name sup FROM items i LEFT JOIN suppliers s ON s.id=i.supplier_id WHERE i.id<100 ORDER BY i.id"),
+    q('SELECT name, phone FROM suppliers ORDER BY id'),
+    q("SELECT value FROM app_meta WHERE key='version'"),
+    scope.uid ? q("SELECT property_id, extract(epoch from now()-started_at)::int sec FROM shifts WHERE user_id=$1 AND ended_at IS NULL", [scope.uid]) : [],
+    scope.uid ? q("SELECT COALESCE(sum(extract(epoch from ended_at-started_at)),0)::int s FROM shifts WHERE user_id=$1 AND ended_at IS NOT NULL AND started_at::date=current_date", [scope.uid]) : [{ s: 0 }],
+    [scope],
+  ]);
+  const depBy = by(deps, 'task_id'), repBy = by(reps, 'task_id');
+  const T = by(tasks, 'property_id'), E = by(ests, 'property_id'), L = by(lines, 'property_id');
+  const P = by(pays, 'property_id'), PH = by(photos, 'property_id'), TL = by(tl, 'property_id');
+  const CL = by(claims, 'property_id'), CR = Object.fromEntries(crs.map(r => [r.property_id, r])), DC = by(docs, 'property_id');
+  const objs = props.map(p => {
+    const active = (E[p.id] || []).find(e => e.status === 'active');
+    const o = {
+      id: p.id, addr: p.address, type: p.property_type, area: +p.total_area, client: p.client, phone: p.phone, email: p.email,
+      mgr: p.mgr, foreman: p.foreman, start: off(p.work_start), due: off(p.planned_due), funnel: p.funnel_stage, status: p.status,
+      x: +p.map_x, y: +p.map_y, lat: +p.lat, lng: +p.lng, handed: p.handed, alarm: p.alarm, cadastre: p.cadastre_no, keys: p.keys_info,
+      notes: p.notes || '', contract: p.contract_no, actSigned: p.act_signed,
+      tasks: (T[p.id] || []).map(t => ({
+        id: t.id, k: t.stage_key, n: t.name, dur: t.duration_days, after: (depBy[t.id] || []).map(d => d.stage_key), status: t.status,
+        delay: t.delay_days, owner: t.owner, as: off(t.actual_start), ae: off(t.actual_end), cl: repBy[t.id] ? repBy[t.id][0].checklist_data : [],
+      })),
+      est: (L[p.id] || []).map(l => ({ id: l.id, stage: l.stage_key, name: l.title, unit: l.unit, f: +l.factor, price: +l.unit_price,
+        item: l.item_id < 100 ? l.item_id : 0, qty: +l.quantity, auto: l.auto_qty, crew: l.crew })),
+      pay: (P[p.id] || []).map(x => ({ no: x.payment_no, label: x.label, pct: +x.pct, paid: x.status === 'paid', due: off(x.planned_date) })),
+      verLabel: active ? active.version_no : '1.0',
+      ver: (E[p.id] || []).filter(e => e.status === 'archived').map(e => ({ v: e.version_no, total: +e.total_amount, d: off(e.created_on) })),
+      photos: (PH[p.id] || []).map(x => ({ room: x.room, phase: x.phase, d: off(x.photo_date), h: x.hue || 0, file: x.file_id })),
+      docs: (DC[p.id] || []).map(d => ({ id: d.id, title: d.title, mime: d.mime, size: d.size, d: d.d })),
+      tl: (TL[p.id] || []).map(e => ({ d: off(e.event_date), h: e.event_time, who: e.actor, txt: e.event_text, ip: e.ip })),
+      claims: (CL[p.id] || []).map(c => ({ id: c.id, text: c.claim_text, status: c.status, t0: +c.created_ms, react: c.reaction_time, reactMs: c.reaction_ms == null ? null : +c.reaction_ms })),
+      cr: CR[p.id] ? { status: CR[p.id].status, line: CR[p.id].line_id, qty: +CR[p.id].qty, text: CR[p.id].request_text, opts: CR[p.id].options } : null,
+    };
+    if (isClient) { delete o.notes; delete o.keys; o.tl = o.tl.map(e => ({ d: e.d, h: e.h, who: e.who, txt: e.txt })); o.est.forEach(l => delete l.crew); o.tasks.forEach(t => delete t.owner); delete o.foreman; }
+    return o;
+  });
+  const ST = { central: {}, obj: {}, transit: {} };
+  inv.forEach(r => {
+    if (r.location_type === 'central') ST.central[r.item_id] = +r.quantity;
+    else if (r.location_type === 'transit') ST.transit[r.item_id] = +r.quantity;
+    else (ST.obj[r.location_id] = ST.obj[r.location_id] || {})[r.item_id] = +r.quantity;
+  });
+  const sh = open[0];
+  return {
+    today, version: ver[0] ? ver[0].value : '0', objs, ST,
+    me: { id: scope.uid || null, name: scope.name, role: scope.role, pid: scope.pid || null,
+      shift: sh ? { property: sh.property_id, sec: sh.sec } : null, todaySec: todaySec[0].s },
+    items: items.map(i => ({ id: i.id, n: i.name, sku: i.sku, unit: i.unit, sup: i.sup, min: +i.min_stock, price: +i.sale_price })),
+    suppliers: Object.fromEntries(sups.map(s => [s.name, s.phone])),
+    tx: tx.map(t => ({ h: t.op_time, item: t.item_id, qty: +t.quantity, obj: t.property_id, task: t.task_name, who: t.who })),
+    notes: notes.map(n => ({ txt: n.message, kind: n.kind, h: n.op_time, objId: n.property_id })),
+    cart: cart.map(c => ({ id: c.item_id, qty: +c.quantity, who: c.author })),
+    po: pos.map(o => ({ id: o.id, sup: o.sup, author: o.author, status: o.status, sum: +o.total_amount })),
+  };
+}
+module.exports = { loadState };

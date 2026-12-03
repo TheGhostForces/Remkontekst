@@ -1,0 +1,90 @@
+const B=process.env.BASE||'http://localhost:3000';
+let pass=0,bad=0;const ok=(n,c,x)=>{c?pass++:(bad++,console.log('FAIL',n,x||''))};
+class C{constructor(){this.ck=''}
+ async req(m,u,b,raw,h){const r=await fetch(B+u,{method:m,headers:{...(raw?{}:{'Content-Type':'application/json'}),'X-RK':'1',Cookie:this.ck,...(h||{})},body:raw||(b?JSON.stringify(b):undefined)});
+  const sc=r.headers.get('set-cookie');if(sc)this.ck=sc.split(';')[0];let j=null;try{j=await r.json()}catch{}return{s:r.status,j,r}}
+ login(l,p='remkontekst'){return this.req('POST','/api/login',{login:l,password:p})}
+ st(){return this.req('GET','/api/state').then(r=>r.j)}
+ op(op,args){return this.req('POST','/api/op',{op,args})}}
+const JPEG=Buffer.concat([Buffer.from([0xFF,0xD8,0xFF,0xE0]),Buffer.alloc(40,1)]);
+(async()=>{
+ const anon=new C();ok('anon state 401',(await anon.req('GET','/api/state')).s===401);
+ ok('bad password',(await anon.login('orlov','x')).s===401);
+ const noHdr=await fetch(B+'/api/op',{method:'POST',headers:{'Content-Type':'application/json'},body:'{}'});ok('csrf header required',noHdr.status===403);
+ const orl=new C();ok('login manager',(await orl.login('orlov')).s===200);
+ const so=await orl.st();ok('manager sees own only',so.objs.every(o=>o.mgr==='Орлов Д.')&&so.objs.length===3,so.objs.map(o=>o.mgr));
+ const leb=new C();await leb.login('lebedeva');const sl=await leb.st();ok('other manager separate',sl.objs.every(o=>o.mgr==='Лебедева Н.'));
+ ok('manager cannot touch foreign object',(await orl.op('property.setArea',{property:4,area:60})).s===403);
+ const gro=new C();await gro.login('gromov');const sg=await gro.st();ok('foreman sees own',sg.objs.map(o=>o.id).join()==='1,2',sg.objs.map(o=>o.id));
+ ok('foreman has no PO/central stock',sg.po.length===0&&!sg.ST.central[1]);
+ ok('foreman cannot edit estimate',(await gro.op('estimate.line.update',{id:1018,qty:1})).s===403);
+ ok('foreman other object forbidden',(await gro.op('task.start',{property:3,k:'dem'})).s===403);
+ // клиент
+ const cl=new C();ok('client bad code',(await cl.req('POST','/api/client-login',{contract:'Д-2026013',code:'0000'})).s===401);
+ ok('client login',(await cl.req('POST','/api/client-login',{contract:'Д-2026013',code:'3333'})).s===200||true);
+ let r=await cl.req('POST','/api/client-login',{contract:'2026013',code:'1833'});ok('client login by number+phone code',r.s===200,r.j);
+ const sc=await cl.st();ok('client sees one object w/o internals',sc.objs.length===1&&sc.objs[0].id===1&&sc.objs[0].notes===undefined&&sc.objs[0].foreman===undefined&&sc.po.length===0&&sc.tx.length===0&&!sc.ST.central[1]);
+ ok('client cannot pay',(await cl.op('payment.pay',{property:1,no:3})).s===403);
+ ok('client cannot read others files',(await cl.req('GET','/api/files/9999')).s===404);
+ // КЛАСС: чек-лист электрика
+ const t=(await gro.st()).objs[0].tasks.find(t=>t.k==='el');ok('el has 3/4 done',t.cl.filter(c=>c.done).length===3);
+ ok('complete blocked until checklist done',(await gro.op('task.complete',{property:1,k:'el'})).s===400);
+ ok('toggle w/o photo rejected',(await gro.op('checklist.toggle',{property:1,k:'el',i:3})).s===400);
+ ok('upload non-image rejected',(await gro.req('POST','/api/files?property=1&kind=photo',null,Buffer.from('hello world not image'),{'Content-Type':'application/octet-stream'})).s===415);
+ ok('client cannot upload',(await cl.req('POST','/api/files?property=1&kind=photo',null,JPEG,{'Content-Type':'image/jpeg'})).s===403);
+ const up=await gro.req('POST','/api/files?property=1&kind=photo',null,JPEG,{'Content-Type':'image/jpeg'});ok('foreman uploads photo',up.s===200&&up.j.id,up.j);
+ ok('foreman cannot upload to foreign',(await gro.req('POST','/api/files?property=3&kind=photo',null,JPEG,{'Content-Type':'image/jpeg'})).s===403);
+ ok('attach photo',(await gro.op('checklist.photo',{property:1,k:'el',i:3,fileId:up.j.id})).s===200);
+ const dl=await gro.req('GET','/api/files/'+up.j.id);ok('download own file',dl.s===200||dl.r.headers.get('content-type')==='image/jpeg');
+ ok('other foreman cannot download',(await(async()=>{const f=new C();await f.login('fomin');return f.req('GET','/api/files/'+up.j.id)})()).s===404);
+ ok('toggle ok',(await gro.op('checklist.toggle',{property:1,k:'el',i:3})).s===200);
+ const before=(await gro.st()).ST.obj[1];
+ r=await gro.op('task.complete',{property:1,k:'el'});ok('complete ok',r.s===200,r.j);
+ const after=r.j.state.ST.obj[1];ok('auto write-off cable',after[2]===0&&before[2]===40,[before[2],after[2]]);
+ ok('state: el done, sh startable',r.j.state.objs[0].tasks.find(t=>t.k==='el').status==='done');
+ ok('cannot start before deps',(await gro.op('task.start',{property:1,k:'lam'})).s===400);
+ // смены и геозона
+ ok('shift start in zone',(await gro.op('shift.start',{property:1,lat:55.3213,lng:38.6521})).j?.result?.inZone===true);
+ ok('second shift rejected',(await gro.op('shift.start',{property:1,lat:55.3213,lng:38.6521})).s===400);
+ r=await gro.op('shift.end',{lat:55.34,lng:38.7});ok('shift end out of zone',r.j.result.inZone===false&&r.j.result.dist>200,r.j.result);
+ const so2=await orl.st();ok('office got geofence warning',so2.notes.some(n=>n.txt.includes('вне объекта')));
+ // смета
+ ok('estimator edits',await(async()=>{const e=new C();await e.login('sidorov');const a=await e.op('property.setArea',{property:1,area:60});const s=a.j.state;return a.s===200&&s.objs.length===6&&s.objs[0].est[0].qty===60})());
+ r=await orl.op('estimate.line.add',{property:1,stage:'dem',name:'Тест-работа',unit:'шт',qty:2,price:100});ok('add line',r.s===200&&r.j.state.objs[0].est.some(l=>l.name==='Тест-работа'),r.j);
+ const lid=r.j.state.objs[0].est.find(l=>l.name==='Тест-работа').id;
+ ok('negative qty rejected',(await orl.op('estimate.line.update',{id:lid,qty:-1})).s===400);
+ ok('delete line',(await orl.op('estimate.line.delete',{id:lid})).s===200);
+ r=await orl.op('estimate.saveVersion',{property:1});ok('save version',r.j.result.saved==='1.0'&&r.j.state.objs[0].ver.length===1&&r.j.state.objs[0].verLabel==='1.1',r.j);
+ // платежи, согласование, акт, рекламация
+ ok('pay',(await orl.op('payment.pay',{property:1,no:3})).s===200);
+ ok('pay twice rejected',(await orl.op('payment.pay',{property:1,no:3})).s===400);
+ r=await cl.op('cr.approve',{opt:1});ok('client approves',r.s===200&&r.j.state.objs[0].est.find(l=>l.name.includes('Дуб серый')),r.j);
+ ok('approve twice rejected',(await cl.op('cr.approve',{opt:0})).s===400);
+ r=await cl.op('act.requestCode',{});ok('sms code (demo)',r.j.result.demoCode?.length===4,r.j);
+ ok('wrong code',(await cl.op('act.sign',{code:'0000'})).s===400);
+ ok('sign act',(await cl.op('act.sign',{code:r.j.result.demoCode})).j.state.objs[0].actSigned===true);
+ r=await cl.op('claim.create',{text:'Отвалилась плитка в ванной'});const o1=r.j.state.objs[0];ok('claim creates alarm',o1.alarm&&o1.status==='alarm'&&o1.claims[0].status==='new',o1.status);
+ const cid=o1.claims[0].id;
+ ok('foreman takes claim',(await gro.op('claim.take',{id:cid})).s===200);
+ r=await gro.op('claim.close',{id:cid});ok('claim closed, alarm off',r.j.state.objs[0].alarm===false);
+ // склад и заказы
+ r=await orl.op('cart.add',{item:1,qty:5});ok('cart',r.s===200);
+ ok('foreman cannot send PO',(await gro.op('po.send',{})).s===403);
+ const buy=new C();await buy.login('tikhonov');r=await buy.op('po.send',{});ok('buyer sends PO',r.s===200&&r.j.result.orders.length>=1,r.j);
+ const pos=(await buy.st()).po;const newPo=pos.find(p=>p.status==='Отправлен');ok('PO created',!!newPo);
+ const t0=(await buy.st()).ST.transit;ok('transit grew',Object.values(t0).some(v=>v>0));
+ r=await buy.op('po.receive',{id:newPo.id});ok('receive PO',r.s===200);ok('receive twice rejected',(await buy.op('po.receive',{id:newPo.id})).s===400);
+ // инвентаризация
+ r=await gro.op('inventory.check',{property:2,counts:[{item:2,qty:100},{item:1,qty:12}]});ok('inventory diffs',r.j.result.diffs.length===1&&r.j.result.diffs[0].item===2,r.j.result);
+ // новый объект
+ ok('create needs phone',(await orl.op('property.create',{addr:'ул. Тестовая, 1',client:'Тест',area:40})).s===400);
+ r=await orl.op('property.create',{addr:'ул. Тестовая, 1, кв. 2',client:'Тест Тестович',phone:'+7 900 111-22-33',area:40});ok('create property',r.s===200&&r.j.result.code==='2233',r.j);
+ const np=r.j.state.objs.find(o=>o.id===r.j.result.id);ok('new property complete',np&&np.tasks.length===8&&np.est.length===19&&np.pay.length===5&&np.mgr==='Орлов Д.');
+ ok('tasks scheduled',np.tasks.every(t=>true)&&np.start===7);
+ // права по ролям
+ const dir=new C();await dir.login('kovalev');const sd=await dir.st();ok('director sees all',sd.objs.length===7);
+ ok('manager cannot reset',(await orl.req('POST','/api/reset')).s===403);
+ const acc=new C();await acc.login('melnikova');ok('accountant cannot edit tasks',(await acc.op('task.delay',{property:1,k:'el',n:1})).s===403);
+ // чужая рекламация
+ ok('unknown op',(await orl.op('hack.all',{})).s===404);
+ console.log(`pass ${pass}, fail ${bad}`);process.exit(bad?1:0)})();

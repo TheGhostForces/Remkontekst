@@ -226,3 +226,54 @@ INSERT INTO items(id,name,unit,item_type,avg_purchase_price,sale_price,sku,suppl
  (7,'Ламинат 33 класс, Дуб светлый','м²','material',1050,1250,'LM-33-DS',3,60),
  (8,'Грунтовка глубокого проникновения','л','material',70,95,'GR-10',1,10)
 ON CONFLICT DO NOTHING;
+
+-- ===== v2: вход, роли, файлы, смены, позиции заказов =====
+ALTER TABLE users ADD COLUMN IF NOT EXISTS login text UNIQUE;
+ALTER TABLE users ADD COLUMN IF NOT EXISTS password_hash text;
+ALTER TABLE users ADD COLUMN IF NOT EXISTS hourly_rate numeric(10,2) NOT NULL DEFAULT 0;
+INSERT INTO users(id,full_name,role,phone) VALUES
+ (8,'Сидоров Ю.','estimator','+7 495 100-00-08'),(9,'Тихонов В.','buyer','+7 495 100-00-09')
+ON CONFLICT DO NOTHING;
+UPDATE users SET login = CASE id WHEN 1 THEN 'orlov' WHEN 2 THEN 'lebedeva' WHEN 3 THEN 'gromov' WHEN 4 THEN 'fomin'
+  WHEN 5 THEN 'ershov' WHEN 6 THEN 'kovalev' WHEN 7 THEN 'melnikova' WHEN 8 THEN 'sidorov' WHEN 9 THEN 'tikhonov' END
+  WHERE login IS NULL;
+UPDATE users SET hourly_rate = CASE role WHEN 'foreman' THEN 450 ELSE 0 END WHERE hourly_rate = 0;
+
+ALTER TABLE properties ADD COLUMN IF NOT EXISTS lat numeric(9,6);
+ALTER TABLE properties ADD COLUMN IF NOT EXISTS lng numeric(9,6);
+
+CREATE TABLE IF NOT EXISTS files (               -- загруженные фото и документы (сами файлы — в томе /data/uploads)
+  id           serial PRIMARY KEY,
+  property_id  int REFERENCES properties(id) ON DELETE CASCADE,
+  kind         text NOT NULL CHECK (kind IN ('photo','document')),
+  title        text,
+  mime         text NOT NULL,
+  size         int NOT NULL,
+  storage_name text NOT NULL,
+  uploaded_by  text,
+  created_at   timestamptz NOT NULL DEFAULT now()
+);
+ALTER TABLE property_photos ADD COLUMN IF NOT EXISTS file_id int REFERENCES files(id) ON DELETE SET NULL;
+
+CREATE TABLE IF NOT EXISTS shifts (              -- табель рабочего времени с геопозицией
+  id           serial PRIMARY KEY,
+  user_id      int NOT NULL REFERENCES users(id),
+  property_id  int NOT NULL REFERENCES properties(id) ON DELETE CASCADE,
+  started_at   timestamptz NOT NULL DEFAULT now(),
+  ended_at     timestamptz,
+  start_lat numeric(9,6), start_lng numeric(9,6), end_lat numeric(9,6), end_lng numeric(9,6),
+  start_dist_m int, end_dist_m int
+);
+CREATE INDEX IF NOT EXISTS ix_shifts_user ON shifts(user_id, started_at);
+
+CREATE TABLE IF NOT EXISTS purchase_order_lines (
+  id serial PRIMARY KEY, order_id int NOT NULL REFERENCES purchase_orders(id) ON DELETE CASCADE,
+  item_id int NOT NULL REFERENCES items(id), quantity numeric(12,2) NOT NULL, unit_price numeric(12,2) NOT NULL
+);
+
+ALTER TABLE claims ADD COLUMN IF NOT EXISTS reaction_ms bigint;
+ALTER TABLE claims ADD COLUMN IF NOT EXISTS assignee_id int REFERENCES users(id);
+
+CREATE SEQUENCE IF NOT EXISTS estimate_seq START 10000;
+CREATE SEQUENCE IF NOT EXISTS estimate_line_seq START 1000000;
+CREATE SEQUENCE IF NOT EXISTS po_seq START 2000;

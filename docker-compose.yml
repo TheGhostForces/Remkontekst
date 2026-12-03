@@ -24,6 +24,13 @@ services:
     environment:
       DATABASE_URL: postgres://remkontekst:${DB_PASSWORD:-remkontekst}@db:5432/remkontekst
       PORT: 3000
+      UPLOAD_DIR: /data/uploads
+      SESSION_SECRET: ${SESSION_SECRET:-dev-only-change-me-to-a-long-random-string}
+      DEMO_PASSWORD: ${DEMO_PASSWORD:-remkontekst}   # пароль всех демо-сотрудников
+      DEMO_HINTS: ${DEMO_HINTS:-1}                   # 1 — на экране входа показаны демо-доступы; 0 — скрыть
+      DEMO_SMS: ${DEMO_SMS:-1}                       # 1 — код подписи акта показывается на экране (СМС-шлюза нет)
+    volumes:
+      - uploads:/data/uploads
     ports:
       - "3000:3000"
     healthcheck:
@@ -33,7 +40,7 @@ services:
       retries: 5
     restart: unless-stopped
 
-  adminer:            # веб-интерфейс для просмотра таблиц: http://localhost:8080
+  adminer:            # просмотр таблиц: http://localhost:8080
     image: adminer:4
     depends_on:
       - db
@@ -43,3 +50,4 @@ services:
 
 volumes:
   pgdata:
+  uploads:

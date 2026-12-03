@@ -1,0 +1,451 @@
+'use strict';
+/* Операции над данными. Каждая — отдельная транзакция с проверкой роли, прав на объект и бизнес-правил. */
+const crypto = require('crypto');
+const { pool } = require('./db');
+const M = require('./model');
+
+class Err extends Error { constructor(m, code) { super(m); this.code = code || 400; } }
+const fail = (m, c) => { throw new Err(m, c); };
+const U = s => { const [y, m, d] = String(s).split('-').map(Number); return Date.UTC(y, m - 1, d); };
+const addDay = (today, n) => new Date(U(today) + n * 864e5).toISOString().slice(0, 10);
+const shortAddr = a => a.split(', ').slice(0, 2).join(' ').replace('ул. ', '').replace('пр. ', '');
+const num = v => { const n = Number(v); if (!Number.isFinite(n)) fail('Некорректное число'); return n; };
+const DEMO_SMS = process.env.DEMO_SMS !== '0';
+const signCodes = new Map();
+
+const STAFF = ['director', 'manager'], FIELD = ['director', 'manager', 'foreman'], EST = ['director', 'manager', 'estimator'];
+
+/* ---------- общие помощники ---------- */
+async function getProp(x, pid) {
+  const p = (await x.q('SELECT p.*, c.full_name client_name, c.phone client_phone FROM properties p JOIN clients c ON c.id=p.client_id WHERE p.id=$1', [+pid]))[0];
+  if (!p) fail('Объект не найден', 404);
+  const u = x.user;
+  if (u.role === 'manager' && p.manager_id !== u.uid) fail('Это не ваш объект', 403);
+  if (u.role === 'foreman' && p.foreman_id !== u.uid) fail('Этот объект закреплён за другим прорабом', 403);
+  if (u.role === 'client' && u.pid !== p.id) fail('Нет доступа к этому объекту', 403);
+  return p;
+}
+async function tasksOf(x, pid) {
+  const ts = await x.q('SELECT id, stage_key k, name n, duration_days dur, delay_days delay, status, assignee_id FROM tasks WHERE property_id=$1 ORDER BY id', [pid]);
+  const dp = await x.q('SELECT d.task_id, t.stage_key FROM task_dependencies d JOIN tasks t ON t.id=d.depends_on_id WHERE t.property_id=$1', [pid]);
+  const rp = await x.q('SELECT task_id, checklist_data cl FROM daily_reports WHERE task_id=ANY($1)', [ts.map(t => t.id)]);
+  ts.forEach(t => { t.after = dp.filter(d => d.task_id === t.id).map(d => d.stage_key); const r = rp.find(r => r.task_id === t.id); t.cl = r ? r.cl : []; });
+  return ts;
+}
+async function getTask(x, pid, k) {
+  const ts = await tasksOf(x, pid);
+  const t = ts.find(t => t.k === k);
+  if (!t) fail('Этап не найден', 404);
+  return { ts, t };
+}
+const blockers = (ts, t) => t.after.map(k => ts.find(x => x.k === k)).filter(d => d.status !== 'done').map(d => d.n);
+async function recalc(x, pid) {
+  const p = (await x.q('SELECT work_start, handed, alarm FROM properties WHERE id=$1', [pid]))[0];
+  const ts = await tasksOf(x, pid);
+  const m = M.sched(ts, x.off(p.work_start));
+  for (const t of ts) await x.q('UPDATE tasks SET planned_start=$1, planned_end=$2 WHERE id=$3', [x.D(m[t.k].s), x.D(m[t.k].e), t.id]);
+  await x.q('UPDATE properties SET status=$1 WHERE id=$2', [M.stat(p, ts), pid]);
+}
+async function syncTotals(x, pid) {
+  const est = (await x.q("SELECT id FROM estimates WHERE property_id=$1 AND status='active'", [pid]))[0];
+  const total = +(await x.q('SELECT COALESCE(sum(line_total),0) s FROM estimate_lines WHERE estimate_id=$1', [est.id]))[0].s;
+  await x.q('UPDATE estimates SET total_amount=$1 WHERE id=$2', [total, est.id]);
+  await x.q("UPDATE payments SET amount=round(pct/100*$1,2) WHERE property_id=$2 AND status='pending'", [total, pid]);
+  return total;
+}
+const saveCl = (x, t) => x.q('UPDATE daily_reports SET checklist_data=$1, status=$2 WHERE task_id=$3', [JSON.stringify(t.cl), t.status === 'done' ? 'closed' : 'draft', t.id]);
+async function startIfPossible(x, ts, t) {
+  if (t.status === 'done') fail('Этап уже сдан');
+  if (t.status === 'wait') {
+    const bl = blockers(ts, t);
+    if (bl.length) fail(`Нельзя начать «${t.n}»: сначала закройте ${bl.join(', ')}`);
+    await x.q("UPDATE tasks SET status='work', actual_start=current_date WHERE id=$1", [t.id]);
+    t.status = 'work';
+  }
+}
+async function upsertInv(x, item, type, loc, delta) {
+  await x.q(`INSERT INTO warehouse_inventory(item_id,location_type,location_id,quantity) VALUES($1,$2,$3,GREATEST($4::numeric,0))
+    ON CONFLICT (item_id,location_type,location_id) DO UPDATE SET quantity=GREATEST(warehouse_inventory.quantity+$4::numeric,0)`, [item, type, loc, delta]);
+}
+async function completeTask(x, p, ts, t) {
+  const bl = blockers(ts, t);
+  if (bl.length) fail(`Нельзя сдать «${t.n}»: сначала закройте ${bl.join(', ')}`);
+  if (!t.cl.length || !t.cl.every(i => i.done)) fail('Чек-лист не заполнен: у каждого пункта нужны фото и отметка');
+  await x.q("UPDATE tasks SET status='done', actual_start=COALESCE(actual_start,current_date), actual_end=current_date WHERE id=$1", [t.id]);
+  t.status = 'done'; await saveCl(x, t);
+  for (const [item, q] of Object.entries(M.NORM[t.k] || {})) {   // автосписание по нормативу
+    const need = Math.round(q * +p.total_area * 10) / 10;
+    const row = (await x.q("SELECT id, quantity FROM warehouse_inventory WHERE item_id=$1 AND location_type='object' AND location_id=$2 FOR UPDATE", [item, p.id]))[0];
+    const take = Math.min(row ? +row.quantity : 0, need);
+    if (row) await x.q('UPDATE warehouse_inventory SET quantity=quantity-$1 WHERE id=$2', [take, row.id]);
+    await x.q("INSERT INTO transactions(item_id,warehouse_id,property_id,quantity,op_type,task_id,task_name,author_id,op_time) VALUES($1,$2,$3,$4,'writeoff_auto',$5,$6,$7,to_char(now(),'HH24:MI'))",
+      [item, row ? row.id : null, p.id, -take, t.id, t.n, x.user.uid]);
+    if (take < need) {
+      const it = (await x.q('SELECT name FROM items WHERE id=$1', [item]))[0].name;
+      await x.notify(p.id, 'warn', `Не хватило материала «${it}» на объекте ${shortAddr(p.address)}: списано ${take} из ${need}`);
+    }
+  }
+  await x.event(p.id, `Закрыт этап «${t.n}»`);
+  await x.notify(p.id, 'info', `${x.actor} закрыл этап «${t.n}» · ${shortAddr(p.address)}`);
+  await recalc(x, p.id);
+}
+
+/* ---------- операции ---------- */
+const OPS = {
+  'property.create': { roles: STAFF, fn: async (x, a) => {
+    const addr = String(a.addr || '').trim(), client = String(a.client || '').trim(), phone = String(a.phone || '').trim();
+    if (!addr || !client) fail('Укажите адрес и клиента');
+    if (phone.replace(/\D/g, '').length < 10) fail('Укажите телефон клиента: последние 4 цифры станут кодом для входа в портал');
+    const area = Math.max(5, num(a.area || 45)); if (area > 2000) fail('Слишком большая площадь');
+    const pid = (await x.q('SELECT COALESCE(max(id),0)+1 id FROM properties'))[0].id;
+    const cid = (await x.q('SELECT COALESCE(max(id),0)+1 id FROM clients'))[0].id;
+    let mgr = x.user.uid;
+    if (x.user.role !== 'manager') mgr = a.mgrId ? +a.mgrId : (await x.q("SELECT id FROM users WHERE role='manager' ORDER BY id LIMIT 1"))[0].id;
+    const fore = (await x.q(`SELECT u.id FROM users u LEFT JOIN properties p ON p.foreman_id=u.id AND NOT p.handed
+      WHERE u.role='foreman' AND u.active GROUP BY u.id ORDER BY count(p.id), u.id LIMIT 1`))[0].id;
+    await x.q('INSERT INTO clients(id,full_name,phone,email) VALUES($1,$2,$3,$4)', [cid, client, phone, String(a.email || '').trim() || null]);
+    await x.q(`INSERT INTO properties(id,address,client_id,manager_id,foreman_id,status,funnel_stage,property_type,total_area,contract_date,work_start,planned_due,
+      map_x,map_y,cadastre_no,keys_info,contract_no,lat,lng) VALUES($1,$2,$3,$4,$5,'measure','Лид','Квартира',$6,$7,$8,$9,$10,$11,$12,'Ключи у менеджера',$13,$14,$15)`,
+      [pid, addr, cid, mgr, fore, area, x.D(0), x.D(7), x.D(42), 15 + Math.random() * 70, 15 + Math.random() * 60,
+       `50:29:0010${203 + pid}:${100 + pid * 7}`, 'Д-' + (2026000 + pid * 13), (55.32 + pid * 0.0013).toFixed(6), (38.65 + pid * 0.0021).toFixed(6)]);
+    const estId = (await x.q("SELECT nextval('estimate_seq') n"))[0].n;
+    await x.q("INSERT INTO estimates(id,property_id,version_no,total_amount,status,created_on) VALUES($1,$2,'1.0',0,'active',current_date)", [estId, pid]);
+    for (let i = 0; i < M.ESTT.length; i++) {
+      const [stage, name, unit, f, price, mat] = M.ESTT[i];
+      let item = mat;
+      if (!item) {
+        const ex = (await x.q('SELECT id FROM items WHERE name=$1 AND unit=$2 AND id>=100', [name, unit]))[0];
+        item = ex ? ex.id : (await x.q('SELECT GREATEST(COALESCE(max(id),0)+1,100) id FROM items WHERE id>=100'))[0].id;
+        if (!ex) await x.q('INSERT INTO items(id,name,unit,item_type,sale_price) VALUES($1,$2,$3,$4,$5)', [item, name, unit, /^(Плитка|Ламинат)/.test(name) ? 'material' : 'work', price]);
+      }
+      const qty = Math.round(f * area * 10) / 10;
+      await x.q('INSERT INTO estimate_lines(id,estimate_id,item_id,quantity,unit_price,line_total,stage_key,title,factor,auto_qty,crew_id) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,true,$10)',
+        [pid * 1000 + i, estId, item, qty, price, qty * price, stage, name, f, fore]);
+    }
+    for (let i = 0; i < M.STAGES.length; i++) {
+      const s = M.STAGES[i], id = pid * 100 + i + 1;
+      await x.q("INSERT INTO tasks(id,property_id,name,assignee_id,status,stage_key,duration_days) VALUES($1,$2,$3,$4,'wait',$5,$6)", [id, pid, s.n, fore, s.k, s.dur]);
+    }
+    for (let i = 0; i < M.STAGES.length; i++) {
+      const s = M.STAGES[i], id = pid * 100 + i + 1;
+      for (const k of s.after) await x.q('INSERT INTO task_dependencies(task_id,depends_on_id) VALUES($1,$2)', [id, pid * 100 + M.STAGES.findIndex(z => z.k === k) + 1]);
+      if (s.after.length) await x.q('UPDATE tasks SET predecessor_task_id=$1 WHERE id=$2', [pid * 100 + M.STAGES.findIndex(z => z.k === s.after[0]) + 1, id]);
+      await x.q("INSERT INTO daily_reports(task_id,author_id,status,checklist_data) VALUES($1,$2,'draft',$3)", [id, fore, JSON.stringify(s.cl.map(t => ({ t, done: false, photo: false })))]);
+    }
+    for (let i = 0; i < M.PAYT.length; i++)
+      await x.q("INSERT INTO payments(id,property_id,payment_no,label,pct,amount,planned_date,status) VALUES($1,$2,$3,$4,$5,0,$6,'pending')", [pid * 10 + i + 1, pid, i + 1, M.PAYT[i][0], M.PAYT[i][1], x.D(7 + M.PAYT[i][2])]);
+    await syncTotals(x, pid); await recalc(x, pid);
+    await x.event(pid, 'Карточка объекта создана');
+    return { id: pid, contract: 'Д-' + (2026000 + pid * 13), code: phone.replace(/\D/g, '').slice(-4) };
+  } },
+  'property.setArea': { roles: EST, fn: async (x, a) => {
+    const p = await getProp(x, a.property); const area = num(a.area);
+    if (area < 5 || area > 2000) fail('Площадь должна быть от 5 до 2000 м²');
+    await x.q('UPDATE properties SET total_area=$1 WHERE id=$2', [area, p.id]);
+    await x.q(`UPDATE estimate_lines l SET quantity=round(l.factor*$1::numeric,1), line_total=round(l.factor*$1::numeric,1)*l.unit_price
+      FROM estimates e WHERE l.estimate_id=e.id AND e.property_id=$2 AND e.status='active' AND l.auto_qty AND l.factor IS NOT NULL`, [area, p.id]);
+    await syncTotals(x, p.id); await x.event(p.id, `Площадь изменена на ${area} м², смета пересчитана`);
+  } },
+  'property.setFunnel': { roles: STAFF, fn: async (x, a) => {
+    const p = await getProp(x, a.property);
+    if (!['Лид', 'Договор', 'В работе', 'Пауза', 'Сдан'].includes(a.stage)) fail('Неизвестная стадия');
+    if (a.stage === 'Сдан') {
+      const ts = await tasksOf(x, p.id);
+      if (!ts.every(t => t.status === 'done')) fail('Нельзя перенести в «Сдан»: не все этапы закрыты');
+    }
+    await x.q('UPDATE properties SET funnel_stage=$1, handed=$2 WHERE id=$3', [a.stage, a.stage === 'Сдан' ? true : (p.funnel_stage === 'Сдан' ? false : p.handed), p.id]);
+    await recalc(x, p.id); await x.event(p.id, 'Статус воронки: ' + a.stage);
+  } },
+  'property.handover': { roles: STAFF, fn: async (x, a) => {
+    const p = await getProp(x, a.property);
+    if (!(await tasksOf(x, p.id)).every(t => t.status === 'done')) fail('Сдать объект можно, когда закрыты все этапы');
+    await x.q("UPDATE properties SET handed=true, funnel_stage='Сдан', act_signed=false WHERE id=$1", [p.id]);
+    await recalc(x, p.id); await x.event(p.id, 'Объект сдан, сформирован гарантийный паспорт');
+    await x.notify(p.id, 'info', 'Объект сдан: ' + shortAddr(p.address));
+  } },
+
+  'estimate.line.update': { roles: EST, fn: async (x, a) => {
+    const l = (await x.q("SELECT l.*, e.property_id FROM estimate_lines l JOIN estimates e ON e.id=l.estimate_id AND e.status='active' WHERE l.id=$1", [+a.id]))[0];
+    if (!l) fail('Строка сметы не найдена', 404);
+    const p = await getProp(x, l.property_id);
+    let qty = +l.quantity, price = +l.unit_price, auto = l.auto_qty, crew = l.crew_id;
+    if (a.qty !== undefined) { qty = num(a.qty); if (qty < 0) fail('Объём не может быть отрицательным'); auto = false; }
+    if (a.price !== undefined) { price = num(a.price); if (price < 0) fail('Цена не может быть отрицательной'); }
+    if (a.crew !== undefined) crew = ((await x.q("SELECT id FROM users WHERE full_name=$1 AND role='foreman'", [a.crew]))[0] || {}).id || crew;
+    await x.q('UPDATE estimate_lines SET quantity=$1, unit_price=$2, line_total=$3, auto_qty=$4, crew_id=$5 WHERE id=$6', [qty, price, qty * price, auto, crew, l.id]);
+    await syncTotals(x, p.id);
+  } },
+  'estimate.line.add': { roles: EST, fn: async (x, a) => {
+    const p = await getProp(x, a.property); const name = String(a.name || '').trim(), unit = String(a.unit || '').trim();
+    if (!name || !unit) fail('Укажите название и единицу измерения');
+    if (!M.STAGES.some(s => s.k === a.stage)) fail('Выберите этап');
+    const qty = num(a.qty), price = num(a.price); if (qty < 0 || price < 0) fail('Объём и цена не могут быть отрицательными');
+    let item = (await x.q('SELECT id FROM items WHERE name=$1 AND unit=$2', [name, unit]))[0];
+    if (!item) {
+      const id = (await x.q('SELECT GREATEST(COALESCE(max(id),0)+1,100) id FROM items WHERE id>=100'))[0].id;
+      await x.q("INSERT INTO items(id,name,unit,item_type,sale_price) VALUES($1,$2,$3,'work',$4)", [id, name, unit, price]); item = { id };
+    }
+    const est = (await x.q("SELECT id FROM estimates WHERE property_id=$1 AND status='active'", [p.id]))[0];
+    await x.q('INSERT INTO estimate_lines(id,estimate_id,item_id,quantity,unit_price,line_total,stage_key,title,factor,auto_qty,crew_id) VALUES(nextval(\'estimate_line_seq\'),$1,$2,$3,$4,$5,$6,$7,NULL,false,$8)',
+      [est.id, item.id, qty, price, qty * price, a.stage, name, p.foreman_id]);
+    await syncTotals(x, p.id); await x.event(p.id, `В смету добавлено: ${name}`);
+  } },
+  'estimate.line.delete': { roles: EST, fn: async (x, a) => {
+    const l = (await x.q("SELECT l.*, e.property_id FROM estimate_lines l JOIN estimates e ON e.id=l.estimate_id AND e.status='active' WHERE l.id=$1", [+a.id]))[0];
+    if (!l) fail('Строка сметы не найдена', 404);
+    const p = await getProp(x, l.property_id);
+    await x.q('DELETE FROM estimate_lines WHERE id=$1', [l.id]);
+    await syncTotals(x, p.id); await x.event(p.id, `Из сметы удалено: ${l.title}`);
+  } },
+  'estimate.saveVersion': { roles: EST, fn: async (x, a) => {
+    const p = await getProp(x, a.property);
+    const act = (await x.q("SELECT * FROM estimates WHERE property_id=$1 AND status='active'", [p.id]))[0];
+    const total = await syncTotals(x, p.id);
+    const arc = (await x.q("SELECT nextval('estimate_seq') n"))[0].n;
+    await x.q("INSERT INTO estimates(id,property_id,version_no,total_amount,status,created_on) VALUES($1,$2,$3,$4,'archived',current_date)", [arc, p.id, act.version_no, total]);
+    await x.q(`INSERT INTO estimate_lines(id,estimate_id,item_id,quantity,unit_price,line_total,stage_key,title,factor,auto_qty,crew_id)
+      SELECT nextval('estimate_line_seq'),$1,item_id,quantity,unit_price,line_total,stage_key,title,factor,auto_qty,crew_id FROM estimate_lines WHERE estimate_id=$2`, [arc, act.id]);
+    const [a1, b1] = act.version_no.split('.').map(Number); const next = `${a1}.${b1 + 1}`;
+    await x.q('UPDATE estimates SET version_no=$1 WHERE id=$2', [next, act.id]);
+    await x.event(p.id, `Сохранена версия сметы ${act.version_no}`);
+    return { saved: act.version_no, next };
+  } },
+
+  'task.delay': { roles: STAFF, fn: async (x, a) => {
+    const p = await getProp(x, a.property); const { t } = await getTask(x, p.id, a.k);
+    const d = Math.max(0, t.delay + Math.trunc(num(a.n)));
+    await x.q('UPDATE tasks SET delay_days=$1 WHERE id=$2', [d, t.id]);
+    await recalc(x, p.id); await x.event(p.id, `Этап «${t.n}»: сдвиг ${a.n > 0 ? '+' : ''}${a.n} дн.`);
+  } },
+  'task.setDuration': { roles: STAFF, fn: async (x, a) => {
+    const p = await getProp(x, a.property); const { t } = await getTask(x, p.id, a.k);
+    const d = Math.trunc(num(a.dur)); if (d < 1 || d > 90) fail('Срок этапа — от 1 до 90 дней');
+    await x.q('UPDATE tasks SET duration_days=$1 WHERE id=$2', [d, t.id]);
+    await recalc(x, p.id); await x.event(p.id, `Срок этапа «${t.n}» изменён: ${d} дн.`);
+  } },
+  'task.setOwner': { roles: STAFF, fn: async (x, a) => {
+    const p = await getProp(x, a.property); const { t } = await getTask(x, p.id, a.k);
+    const u = (await x.q("SELECT id FROM users WHERE full_name=$1 AND role='foreman'", [a.owner]))[0]; if (!u) fail('Прораб не найден');
+    await x.q('UPDATE tasks SET assignee_id=$1 WHERE id=$2', [u.id, t.id]);
+    await x.event(p.id, `Ответственный за «${t.n}»: ${a.owner}`);
+  } },
+  'task.start': { roles: FIELD, fn: async (x, a) => {
+    const p = await getProp(x, a.property); const { ts, t } = await getTask(x, p.id, a.k);
+    await startIfPossible(x, ts, t); await recalc(x, p.id); await x.event(p.id, `Этап «${t.n}» начат`);
+  } },
+  'task.complete': { roles: FIELD, fn: async (x, a) => {
+    const p = await getProp(x, a.property); const { ts, t } = await getTask(x, p.id, a.k);
+    if (t.status === 'done') fail('Этап уже сдан');
+    await completeTask(x, p, ts, t);
+  } },
+  'checklist.photo': { roles: FIELD, fn: async (x, a) => {
+    const p = await getProp(x, a.property); const { ts, t } = await getTask(x, p.id, a.k);
+    const i = Math.trunc(num(a.i)); if (!t.cl[i]) fail('Пункт чек-листа не найден', 404);
+    const f = (await x.q("SELECT id FROM files WHERE id=$1 AND property_id=$2 AND kind='photo'", [+a.fileId, p.id]))[0];
+    if (!f) fail('Фото не загружено');
+    await startIfPossible(x, ts, t);
+    t.cl[i].photo = true; t.cl[i].photoId = f.id;
+    await saveCl(x, t);
+    await x.q("INSERT INTO property_photos(property_id,room,phase,photo_date,hue,file_id) VALUES($1,$2,'В процессе',current_date,0,$3)", [p.id, t.n, f.id]);
+    await x.q('UPDATE daily_reports SET photos=array_append(photos,$1) WHERE task_id=$2', [String(f.id), t.id]);
+    await recalc(x, p.id);
+  } },
+  'checklist.toggle': { roles: FIELD, fn: async (x, a) => {
+    const p = await getProp(x, a.property); const { ts, t } = await getTask(x, p.id, a.k);
+    const i = Math.trunc(num(a.i)); if (!t.cl[i]) fail('Пункт чек-листа не найден', 404);
+    if (!t.cl[i].photo) fail('Сначала сделайте фото этого пункта');
+    await startIfPossible(x, ts, t);
+    t.cl[i].done = !t.cl[i].done; await saveCl(x, t); await recalc(x, p.id);
+  } },
+
+  'payment.pay': { roles: ['director', 'manager', 'accountant'], fn: async (x, a) => {
+    const p = await getProp(x, a.property);
+    const pay = (await x.q('SELECT * FROM payments WHERE property_id=$1 AND payment_no=$2', [p.id, +a.no]))[0];
+    if (!pay) fail('Платёж не найден', 404); if (pay.status === 'paid') fail('Платёж уже отмечен как оплаченный');
+    await x.q("UPDATE payments SET status='paid', actual_date=current_date WHERE id=$1", [pay.id]);
+    await x.event(p.id, `Получена оплата: ${pay.label}, ${Math.round(+pay.amount).toLocaleString('ru-RU')} ₽`);
+  } },
+
+  'cart.add': { roles: ['director', 'manager', 'buyer', 'foreman'], fn: async (x, a) => {
+    const it = (await x.q('SELECT id FROM items WHERE id=$1 AND id<100', [+a.item]))[0]; if (!it) fail('Материал не найден в справочнике');
+    const q = num(a.qty); if (q <= 0 || q > 10000) fail('Количество от 1 до 10000');
+    await x.q('INSERT INTO cart_items(item_id,quantity,author) VALUES($1,$2,$3)', [it.id, q, x.user.name]);
+  } },
+  'po.send': { roles: ['director', 'manager', 'buyer'], fn: async (x) => {
+    const items = await x.q('SELECT * FROM items WHERE id<100 ORDER BY id');
+    const inv = await x.q("SELECT item_id, location_type t, sum(quantity) q FROM warehouse_inventory GROUP BY 1,2");
+    const cart = await x.q('SELECT item_id, sum(quantity) q FROM cart_items GROUP BY 1');
+    const lines = [];
+    for (const i of items) {
+      const have = inv.filter(r => r.item_id === i.id && r.t !== 'transit').reduce((s, r) => s + +r.q, 0);
+      const transit = inv.filter(r => r.item_id === i.id && r.t === 'transit').reduce((s, r) => s + +r.q, 0);
+      let q = have < +i.min_stock ? Math.ceil(+i.min_stock * 2 - have - transit) : 0;
+      const c = cart.find(r => r.item_id === i.id); if (c) q = Math.max(q, 0) + +c.q;
+      if (q > 0) lines.push({ i, q });
+    }
+    if (!lines.length) fail('Все материалы в норме — заказывать нечего');
+    const bySup = {}; lines.forEach(l => (bySup[l.i.supplier_id] = bySup[l.i.supplier_id] || []).push(l));
+    const ids = [];
+    for (const [sid, L] of Object.entries(bySup)) {
+      const id = (await x.q("SELECT nextval('po_seq') n"))[0].n;
+      await x.q("INSERT INTO purchase_orders(id,supplier_id,author_id,status,total_amount) VALUES($1,$2,$3,'Отправлен',$4)", [id, +sid, x.user.uid, L.reduce((s, l) => s + l.q * +l.i.sale_price, 0)]);
+      for (const l of L) {
+        await x.q('INSERT INTO purchase_order_lines(order_id,item_id,quantity,unit_price) VALUES($1,$2,$3,$4)', [id, l.i.id, l.q, l.i.sale_price]);
+        await upsertInv(x, l.i.id, 'transit', 0, l.q);
+      }
+      ids.push(id);
+    }
+    await x.q('DELETE FROM cart_items');
+    return { orders: ids };
+  } },
+  'po.receive': { roles: ['director', 'manager', 'buyer'], fn: async (x, a) => {
+    const po = (await x.q('SELECT * FROM purchase_orders WHERE id=$1', [+a.id]))[0];
+    if (!po) fail('Заявка не найдена', 404); if (po.status === 'Доставлен') fail('Заявка уже принята на склад');
+    for (const l of await x.q('SELECT item_id, quantity FROM purchase_order_lines WHERE order_id=$1', [po.id])) {
+      await upsertInv(x, l.item_id, 'central', 0, +l.quantity); await upsertInv(x, l.item_id, 'transit', 0, -l.quantity);
+    }
+    await x.q("UPDATE purchase_orders SET status='Доставлен' WHERE id=$1", [po.id]);
+  } },
+  'stock.writeoff': { roles: FIELD, fn: async (x, a) => {
+    const p = await getProp(x, a.property);
+    const row = (await x.q("SELECT id, quantity FROM warehouse_inventory WHERE item_id=$1 AND location_type='object' AND location_id=$2 FOR UPDATE", [+a.item, p.id]))[0];
+    if (!row || +row.quantity <= 0) fail('На объекте нет остатка');
+    const take = a.all ? +row.quantity : Math.min(1, +row.quantity);
+    await x.q('UPDATE warehouse_inventory SET quantity=quantity-$1 WHERE id=$2', [take, row.id]);
+    await x.q("INSERT INTO transactions(item_id,warehouse_id,property_id,quantity,op_type,task_name,author_id,op_time) VALUES($1,$2,$3,$4,'writeoff_manual','Ручное списание',$5,to_char(now(),'HH24:MI'))", [+a.item, row.id, p.id, -take, x.user.uid]);
+    return { zero: +row.quantity - take <= 0 };
+  } },
+  'inventory.check': { roles: FIELD, fn: async (x, a) => {
+    const p = await getProp(x, a.property); const diffs = [];
+    if (!Array.isArray(a.counts)) fail('Нет данных пересчёта');
+    for (const c of a.counts) {
+      const counted = num(c.qty); if (counted < 0) fail('Количество не может быть отрицательным');
+      const row = (await x.q("SELECT id, quantity FROM warehouse_inventory WHERE item_id=$1 AND location_type='object' AND location_id=$2 FOR UPDATE", [+c.item, p.id]))[0];
+      const sys = row ? +row.quantity : 0, diff = Math.round((counted - sys) * 100) / 100;
+      if (diff !== 0) {
+        await upsertInv(x, +c.item, 'object', p.id, diff);
+        await x.q("INSERT INTO transactions(item_id,warehouse_id,property_id,quantity,op_type,task_name,author_id,op_time) VALUES($1,$2,$3,$4,'inventory','Инвентаризация',$5,to_char(now(),'HH24:MI'))", [+c.item, row ? row.id : null, p.id, diff, x.user.uid]);
+        diffs.push({ item: +c.item, system: sys, counted });
+      }
+    }
+    await x.event(p.id, diffs.length ? `Инвентаризация: расхождений ${diffs.length}` : 'Инвентаризация: расхождений нет');
+    if (diffs.length) await x.notify(p.id, 'warn', `Инвентаризация ${shortAddr(p.address)}: расхождений ${diffs.length}`);
+    return { diffs };
+  } },
+
+  'shift.start': { roles: ['foreman'], fn: async (x, a) => {
+    const p = await getProp(x, a.property);
+    if ((await x.q('SELECT 1 FROM shifts WHERE user_id=$1 AND ended_at IS NULL', [x.user.uid])).length) fail('Смена уже начата');
+    const lat = num(a.lat), lng = num(a.lng), dist = M.haversine(lat, lng, +p.lat, +p.lng), ok = dist <= M.GEOZONE_M;
+    await x.q('INSERT INTO shifts(user_id,property_id,start_lat,start_lng,start_dist_m) VALUES($1,$2,$3,$4,$5)', [x.user.uid, p.id, lat, lng, dist]);
+    await x.event(p.id, 'Начало смены');
+    if (!ok) await x.notify(p.id, 'warn', `${x.user.name} начал смену вне геозоны объекта ${shortAddr(p.address)}: ${dist} м (допустимо ${M.GEOZONE_M} м)`);
+    return { inZone: ok, dist };
+  } },
+  'shift.end': { roles: ['foreman'], fn: async (x, a) => {
+    const s = (await x.q('SELECT s.*, p.lat plat, p.lng plng, p.address FROM shifts s JOIN properties p ON p.id=s.property_id WHERE s.user_id=$1 AND s.ended_at IS NULL', [x.user.uid]))[0];
+    if (!s) fail('Смена не начата');
+    const lat = num(a.lat), lng = num(a.lng), dist = M.haversine(lat, lng, +s.plat, +s.plng);
+    await x.q('UPDATE shifts SET ended_at=now(), end_lat=$1, end_lng=$2, end_dist_m=$3 WHERE id=$4', [lat, lng, dist, s.id]);
+    await x.event(s.property_id, 'Конец смены');
+    if (dist > M.GEOZONE_M) await x.notify(s.property_id, 'warn', `${x.user.name} закрыл смену вне объекта ${shortAddr(s.address)}: ${dist} м`);
+    return { inZone: dist <= M.GEOZONE_M, dist };
+  } },
+  'sos': { roles: FIELD, fn: async (x, a) => {
+    const p = await getProp(x, a.property);
+    await x.notify(p.id, 'sos', `SOS · ${p.address} · ${x.user.name} · геопозиция ${(+a.lat || p.lat)}, ${(+a.lng || p.lng)}`);
+    await x.event(p.id, 'Сигнал SOS из мобильного приложения');
+  } },
+
+  'cr.propose': { roles: STAFF, fn: async (x, a) => {
+    const p = await getProp(x, a.property);
+    const ex = (await x.q('SELECT status FROM change_requests WHERE property_id=$1', [p.id]))[0];
+    if (ex && ex.status === 'pending') fail('Вопрос уже отправлен клиенту');
+    const l = (await x.q("SELECT l.id, l.title, l.quantity FROM estimate_lines l JOIN estimates e ON e.id=l.estimate_id AND e.status='active' WHERE e.property_id=$1 AND l.title LIKE 'Плитка%' ORDER BY l.id LIMIT 1", [p.id]))[0];
+    if (!l) fail('В смете нет строки с плиткой');
+    const base = l.title.replace(/, (серая|бежевая)$/, '');
+    await x.q(`INSERT INTO change_requests(property_id,status,line_id,qty,request_text,options) VALUES($1,'pending',$2,$3,$4,$5)
+      ON CONFLICT (property_id) DO UPDATE SET status='pending', line_id=$2, qty=$3, request_text=$4, options=$5`,
+      [p.id, l.id, l.quantity, 'Выберите цвет плитки для ванной (образцы загружены менеджером).', JSON.stringify([{ n: base + ', серая', diff: 0, color: '#8A939B' }, { n: base + ', бежевая', diff: 60, color: '#CDB89A' }])]);
+    await x.event(p.id, 'Клиенту отправлено согласование плитки');
+  } },
+  'cr.approve': { roles: ['client'], fn: async (x, a) => {
+    const p = await getProp(x, x.user.pid);
+    const cr = (await x.q('SELECT * FROM change_requests WHERE property_id=$1', [p.id]))[0];
+    if (!cr || cr.status !== 'pending') fail('Нет вопросов, ожидающих решения');
+    const opt = cr.options[Math.trunc(num(a.opt))]; if (!opt) fail('Вариант не найден');
+    await x.q('UPDATE estimate_lines SET title=$1, unit_price=unit_price+$2, line_total=quantity*(unit_price+$2) WHERE id=$3', [opt.n, opt.diff, cr.line_id]);
+    await x.q("UPDATE change_requests SET status='approved' WHERE property_id=$1", [p.id]);
+    await syncTotals(x, p.id);
+    await x.event(p.id, 'Утверждена замена: ' + opt.n);
+    await x.notify(p.id, 'info', `Клиент утвердил «${opt.n}» · ${shortAddr(p.address)}`);
+  } },
+  'act.requestCode': { roles: ['client'], fn: async (x) => {
+    const p = await getProp(x, x.user.pid);
+    if (p.act_signed) fail('Акт уже подписан');
+    const code = String(crypto.randomInt(1000, 10000));
+    signCodes.set(p.id, { code, exp: Date.now() + 5 * 60e3, tries: 0 });
+    const digits = p.client_phone.replace(/\D/g, '');
+    return { sentTo: '+7 *** *** ' + digits.slice(-4), demoCode: DEMO_SMS ? code : undefined };
+  } },
+  'act.sign': { roles: ['client'], fn: async (x, a) => {
+    const p = await getProp(x, x.user.pid); const s = signCodes.get(p.id);
+    if (!s || s.exp < Date.now()) fail('Код устарел. Запросите новый');
+    if (++s.tries > 5) { signCodes.delete(p.id); fail('Слишком много попыток. Запросите новый код'); }
+    if (String(a.code) !== s.code) fail('Неверный код');
+    signCodes.delete(p.id);
+    await x.q('UPDATE properties SET act_signed=true WHERE id=$1', [p.id]);
+    await x.event(p.id, 'Акт выполненных работ подписан по СМС-коду');
+  } },
+  'claim.create': { roles: ['client', 'director', 'manager'], fn: async (x, a) => {
+    const p = await getProp(x, x.user.role === 'client' ? x.user.pid : a.property);
+    const text = String(a.text || '').trim(); if (text.length < 3 || text.length > 1000) fail('Опишите проблему (до 1000 символов)');
+    await x.q('INSERT INTO claims(property_id,claim_text,status,created_ms,assignee_id) VALUES($1,$2,$3,$4,$5)', [p.id, text, 'new', Date.now(), p.foreman_id]);
+    await x.q('UPDATE properties SET alarm=true WHERE id=$1', [p.id]);
+    await recalc(x, p.id);
+    await x.event(p.id, 'Рекламация: ' + text);
+    await x.notify(p.id, 'sos', `Рекламация · ${shortAddr(p.address)}: ${text}`);
+  } },
+  'claim.take': { roles: FIELD, fn: async (x, a) => {
+    const c = (await x.q('SELECT * FROM claims WHERE id=$1', [+a.id]))[0]; if (!c) fail('Заявка не найдена', 404);
+    const p = await getProp(x, c.property_id);
+    if (c.status !== 'new') fail('Заявка уже принята в работу');
+    await x.q("UPDATE claims SET status='work', reaction_ms=$1, reaction_time=to_char(now(),'HH24:MI') WHERE id=$2", [Date.now() - +c.created_ms, c.id]);
+    await x.event(p.id, 'Рекламация принята в работу');
+  } },
+  'claim.close': { roles: FIELD, fn: async (x, a) => {
+    const c = (await x.q('SELECT * FROM claims WHERE id=$1', [+a.id]))[0]; if (!c) fail('Заявка не найдена', 404);
+    const p = await getProp(x, c.property_id);
+    await x.q("UPDATE claims SET status='closed' WHERE id=$1", [c.id]);
+    const open = (await x.q("SELECT 1 FROM claims WHERE property_id=$1 AND status<>'closed'", [p.id])).length;
+    if (!open) await x.q('UPDATE properties SET alarm=false WHERE id=$1', [p.id]);
+    await recalc(x, p.id); await x.event(p.id, 'Рекламация закрыта');
+  } },
+  'notifications.clear': { roles: STAFF, fn: async (x) => {
+    if (x.user.role === 'manager') await x.q('DELETE FROM notifications WHERE property_id IS NULL OR property_id IN (SELECT id FROM properties WHERE manager_id=$1)', [x.user.uid]);
+    else await x.q('DELETE FROM notifications');
+  } },
+};
+
+async function apply(user, ip, name, args) {
+  const def = OPS[name];
+  if (!def) fail('Неизвестная операция', 404);
+  if (!def.roles.includes(user.role)) fail('Недостаточно прав для этого действия', 403);
+  const c = await pool.connect();
+  try {
+    await c.query('BEGIN'); await c.query('SELECT pg_advisory_xact_lock(42)');
+    const today = (await c.query("SELECT to_char(current_date,'YYYY-MM-DD') d")).rows[0].d;
+    const x = { c, user, ip, today };
+    x.q = (s, p) => c.query(s, p).then(r => r.rows);
+    x.D = n => addDay(today, n);
+    x.off = d => (d == null ? null : Math.round((U(d) - U(today)) / 864e5));
+    x.actor = user.role === 'client' ? 'Заказчик' : user.name;
+    x.event = (pid, txt) => x.q("INSERT INTO timeline_events(property_id,event_date,event_time,actor,event_text,ip) VALUES($1,current_date,to_char(now(),'HH24:MI'),$2,$3,$4)", [pid, x.actor, txt, ip]);
+    x.notify = (pid, kind, msg) => x.q("INSERT INTO notifications(property_id,kind,message,op_time) VALUES($1,$2,$3,to_char(now(),'HH24:MI'))", [pid, kind, msg]);
+    const result = await def.fn(x, args || {});
+    await c.query("INSERT INTO app_meta(key,value) VALUES('version','1') ON CONFLICT (key) DO UPDATE SET value=(app_meta.value::int+1)::text");
+    await c.query('COMMIT');
+    return result || null;
+  } catch (e) { await c.query('ROLLBACK').catch(() => {}); throw e; } finally { c.release(); }
+}
+module.exports = { apply, Err, getProp: null };

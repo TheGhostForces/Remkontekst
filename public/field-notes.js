@@ -14,19 +14,53 @@ function taskFieldButtons(o, t) {
     ${fieldButton(o, 'report', t.id, fieldLabels.report, t.n)}</div>`;
 }
 
-async function loadFieldEntries(panel, before) {
+async function loadFieldEntries(panel, before, quiet=false) {
   const list = panel.querySelector('.field-entries');
   const more = panel.querySelector('[data-a="fieldMore"]');
-  const { r, j } = await api(panel.dataset.url + (before ? '?before=' + before : ''));
-  if (!r.ok) throw new Error(j?.error || 'Не удалось загрузить записи');
-  const entries = j.entries.map(e => `<article class="field-entry"><div class="sm muted">${esc(e.author)} · ${esc(e.time)}</div>
+  const url=panel.dataset.url;
+  const state=FIELD_OFFLINE_READY?FIELD_STATE:null;
+  let page;
+  if(navigator.onLine){
+    let response;
+    try {response=await api(url+(before?'?before='+before:''))}catch(error){if(!state)throw error}
+    if(response?.r.ok){
+      page=response.j;
+      if(state&&!before)await ForemanOffline.cacheThread(state,url,page).catch(()=>{});
+    }else if(response&&(!state||response.r.status<500)){
+      throw new Error(response.j?.error||'Не удалось загрузить записи');
+    }
+  }
+  if(!page&&state&&!before)page=await ForemanOffline.readThread(state,url).catch(()=>null);
+  if(!page&&(!state||before))throw new Error('Для загрузки истории нужна связь');
+  const pending=state&&!before?(await ForemanOffline.list(state.me.id)).filter(entry=>
+    entry.name==='field.add'&&entry.offline.epoch===state.offline.epoch&&
+    url==='/api/field/'+entry.args.property+'/'+entry.args.kind+'/'+entry.args.target
+  ).reverse().map(entry=>({body:entry.args.body,author:state.me.name,time:entry.error?'Отклонено':'Ожидает отправки',
+    src:ForemanOffline.mediaUrl(entry),mime:entry.photo?.type})):[];
+  const entries = [...pending,...(page?.entries||[])].map(e => `<article class="field-entry"><div class="sm muted">${esc(e.author)} · ${esc(e.time)}</div>
     ${e.body ? `<div class="field-text">${esc(e.body)}</div>` : ''}
-    ${e.file ? `<video controls playsinline preload="none" src="/api/files/${e.file}" aria-label="Видео отчёта"></video>` : ''}
+    ${e.file||e.src ? renderFieldMedia(e.src||'/api/files/'+e.file,e.mime) : ''}
     </article>`).join('');
-  if (before) list.insertAdjacentHTML('beforeend', entries);
-  else list.innerHTML = entries || '<p class="muted">Записей пока нет.</p>';
-  more.hidden = !j.next;
-  more.dataset.before = j.next || '';
+  if(quiet&&(!panel.isConnected||panel.dataset.busy||panel.dataset.older))return;
+  if (before) {
+    list.insertAdjacentHTML('beforeend', entries);
+    panel.dataset.older='1';
+  } else {
+    const markup=entries || `<p class="muted">${page?'Записей пока нет.':'История пока недоступна на устройстве.'}</p>`;
+    if(list.dataset.markup!==markup||panel.dataset.older)list.innerHTML=markup;
+    list.dataset.markup=markup;
+    delete panel.dataset.older;
+  }
+  more.hidden = !page?.next||!navigator.onLine;
+  more.dataset.before = page?.next || '';
+}
+
+async function refreshOpenField(){
+  const panel=document.querySelector('.field-panel');
+  if(!panel||panel.dataset.busy||panel.dataset.refreshing||panel.dataset.older||[...panel.querySelectorAll('video')].some(video=>!video.paused))return;
+  panel.dataset.refreshing='1';
+  try{await loadFieldEntries(panel,null,true)}catch{}
+  finally{delete panel.dataset.refreshing}
 }
 
 async function fieldAction(action, data) {
@@ -40,7 +74,7 @@ async function fieldAction(action, data) {
       <div class="field-entries" aria-label="История записей"><p class="muted">Загрузка…</p></div>
       <div class="fld"><label for="field-text">${report ? 'Комментарий к отчёту' : 'Сообщение'}</label>
       <textarea class="inp" id="field-text" rows="3" maxlength="2000"></textarea></div>
-      ${report ? '<div class="fld"><label for="field-video">Видео (MP4 или WebM, до 25 МБ)</label><input id="field-video" type="file" accept="video/mp4,video/webm,.mp4,.webm"></div>' : ''}
+      ${report ? `<div class="fld"><label for="field-video">Фото или видео до 25 МБ</label><input id="field-video" type="file" accept="${fieldMediaTypes}"></div>` : ''}
       <p class="sm muted field-status" role="status"></p><div class="acts">${closeBtn}
       <button class="btn pri" data-a="fieldSend">${report ? 'Сохранить отчёт' : 'Отправить'}</button></div>
       </section>`);
@@ -53,37 +87,27 @@ async function fieldAction(action, data) {
   panel.dataset.busy = '1';
   send.disabled = true;
   status.textContent = '';
-  let saved = false;
+  let result;
   try {
     if (action === 'fieldSend') {
       const input = panel.querySelector('#field-text');
       const videoInput = panel.querySelector('#field-video');
       const video = videoInput?.files[0];
       const body = input.value.trim();
-      if (!body && !video) throw new Error(videoInput ? 'Добавьте текст или выберите видео' : 'Добавьте текст');
-      if (video?.size > 25 * 1024 * 1024) throw new Error('Видео должно быть не больше 25 МБ');
+      if (!body && !video) throw new Error(videoInput ? 'Добавьте текст, фото или видео' : 'Добавьте текст');
       input.disabled = true;
       if (videoInput) videoInput.disabled = true;
-      const { property, kind, target, url } = panel.dataset;
-      let response;
-      if (video) {
-        const form = new FormData();
-        form.append('body', body);
-        form.append('video', video);
-        const r = await fetch(url, { method: 'POST', headers: { 'X-RK': '1' }, body: form });
-        response = { r, j: await r.json().catch(() => null) };
-      } else {
-        response = await api('/api/op', { method: 'POST', body: JSON.stringify({ op: 'field.add', args: { property, kind, target, body } }) });
-      }
-      if (!response.r.ok) throw new Error(response.j?.error || 'Не удалось отправить запись');
-      saved = true;
+      const { property, kind, target } = panel.dataset;
+      const args={property:Number(property),kind,target:Number(target),body,capturedAt:Date.now()};
+      result=video?await saveFieldMedia('field.add',args,await prepareFieldMedia(video)):await op('field.add',args);
+      if(!result)return;
       input.value = '';
       if (videoInput) videoInput.value = '';
     }
     await loadFieldEntries(panel, action === 'fieldMore' ? data.before : null);
-    if (saved) status.textContent = 'Запись сохранена';
+    if (result) status.textContent = result.queued?'Запись сохранена для отправки':'Запись сохранена';
   } catch (error) {
-    status.textContent = saved ? 'Запись сохранена. Обновите список, чтобы её увидеть.'
+    status.textContent = result ? 'Запись сохранена. Обновите список, чтобы её увидеть.'
       : error instanceof TypeError ? 'Нет связи с сервером. Проверьте подключение.' : error.message;
     if (action === 'fieldOpen') panel.querySelector('.field-entries').textContent = '';
   } finally {

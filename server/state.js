@@ -70,7 +70,8 @@ async function loadState(scope) {
   const ids = props.map(p => p.id);
   const poRoles = ['director', 'manager', 'accountant', 'buyer'].includes(scope.role);
   const canReadFinance = ['director', 'manager', 'accountant'].includes(scope.role);
-  const [tasks, deps, reps, ests, lines, pays, photos, tl, claims, crs, docs, handovers, tx, notes, cart, pos, inv, items, sups, ver, open, todaySec, shifts, materialCosts, templates, roster] = await Promise.all([
+  const field = ['director','manager','foreman'].includes(scope.role);
+  const [tasks, deps, reps, ests, lines, pays, photos, tl, claims, crs, docs, handovers, tx, notes, cart, pos, inv, items, sups, ver, open, todaySec, shifts, materialCosts, templates, roster, jobs, inventoryPhotos] = await Promise.all([
     q('SELECT t.*, u.full_name owner, parent.stage_key parent FROM tasks t LEFT JOIN users u ON u.id=t.assignee_id LEFT JOIN tasks parent ON parent.id=t.parent_task_id WHERE t.property_id=ANY($1) ORDER BY t.id', [ids]),
     q('SELECT d.task_id, t.stage_key FROM task_dependencies d JOIN tasks t ON t.id=d.depends_on_id WHERE t.property_id=ANY($1) ORDER BY d.depends_on_id', [ids]),
     q('SELECT r.task_id, r.checklist_data FROM daily_reports r JOIN tasks t ON t.id=r.task_id WHERE t.property_id=ANY($1)', [ids]),
@@ -99,7 +100,7 @@ async function loadState(scope) {
     q('SELECT i.*, s.name sup, ph.item_id IS NOT NULL photo FROM items i LEFT JOIN suppliers s ON s.id=i.supplier_id LEFT JOIN catalog_photos ph ON ph.item_id=i.id WHERE i.stocked ORDER BY i.id'),
     q('SELECT name, phone FROM suppliers ORDER BY id'),
     q("SELECT key,value FROM app_meta WHERE key IN ('version','offline_epoch')"),
-    scope.uid ? q("SELECT property_id, extract(epoch from now()-started_at)::int sec FROM shifts WHERE user_id=$1 AND ended_at IS NULL", [scope.uid]) : [],
+    scope.uid ? q("SELECT property_id, started_at, target_lat, target_lng, start_dist_m, extract(epoch from now()-started_at)::int sec FROM shifts WHERE user_id=$1 AND ended_at IS NULL", [scope.uid]) : [],
     scope.uid ? q("SELECT COALESCE(sum(extract(epoch from ended_at-started_at)),0)::int s FROM shifts WHERE user_id=$1 AND ended_at IS NOT NULL AND started_at::date=current_date", [scope.uid]) : [{ s: 0 }],
     canReadFinance ? loadShifts(ids) : [],
     canReadFinance ? q(`SELECT t.property_id, round(sum(-t.quantity * coalesce(t.unit_cost_at_writeoff, i.avg_purchase_price)), 2) cost,
@@ -110,6 +111,12 @@ async function loadState(scope) {
       GROUP BY t.property_id`, [ids]) : [],
     ['director','manager'].includes(scope.role) ? q('SELECT id,name FROM project_templates ORDER BY id') : [],
     ['director','manager','estimator'].includes(scope.role) ? q("SELECT id,full_name name,role FROM users WHERE active AND role IN ('manager','foreman') ORDER BY full_name,id") : [],
+    field ? q(`SELECT j.id,j.property_id,j.kind,j.title,j.work_date::text date,j.completed_at IS NOT NULL done,
+      (SELECT coalesce(json_agg(json_build_object('id',f.id,'mime',f.mime) ORDER BY f.id),'[]')
+       FROM field_job_media m JOIN files f ON f.id=m.file_id WHERE m.job_id=j.id) media
+      FROM field_jobs j WHERE j.property_id=ANY($1) ORDER BY j.work_date,j.id`,[ids]) : [],
+    field ? q(`SELECT property_id,file_id id,to_char(created_at,'DD.MM.YYYY HH24:MI') time
+      FROM inventory_evidence WHERE property_id=ANY($1) ORDER BY file_id DESC LIMIT 100`,[ids]) : [],
   ]);
   const depBy = by(deps, 'task_id'), repBy = by(reps, 'task_id');
   const T = by(tasks, 'property_id'), E = by(ests, 'property_id'), L = by(lines, 'property_id');
@@ -118,6 +125,7 @@ async function loadState(scope) {
   const shiftsByProperty = by(shifts, 'property');
   const materialsByProperty = Object.fromEntries(materialCosts.map(row => [row.property_id, row]));
   const handoverByProperty = Object.fromEntries(handovers.map(h => [h.property_id, h]));
+  const jobsByProperty=by(jobs,'property_id'), inventoryByProperty=by(inventoryPhotos,'property_id');
   const objs = props.map(p => {
     const active = (E[p.id] || []).find(e => e.status === 'active');
     const o = {
@@ -148,6 +156,10 @@ async function loadState(scope) {
     if (canReadFinance) {
       o.finance = summarizeFinance(o, active, P[p.id] || [], materialsByProperty[p.id], shiftsByProperty[p.id] || []);
     }
+    if(field) {
+      o.jobs=(jobsByProperty[p.id]||[]).map(({property_id,...job})=>job);
+      o.inventoryPhotos=inventoryByProperty[p.id]||[];
+    }
     if (isClient) { delete o.lat;delete o.lng;delete o.locationSource;delete o.notes; delete o.keys; o.tl = o.tl.map(e => ({ d: e.d, h: e.h, who: e.who, txt: e.txt })); o.est.forEach(l => delete l.crew); o.tasks.forEach(t => {delete t.owner;delete t.subcontractor;}); delete o.foreman; }
     return o;
   });
@@ -163,12 +175,14 @@ async function loadState(scope) {
     ...(scope.role === 'foreman' ? { offline: { epoch: ver.find(row => row.key === 'offline_epoch').value, expiresAt: scope.exp * 1000 } } : {}),
     ...(canReadFinance ? { shifts } : {}),
     me: { id: scope.uid || null, name: scope.name, role: scope.role, pid: scope.pid || null,
-      shift: sh ? { property: sh.property_id, sec: sh.sec } : null, todaySec: todaySec[0].s },
+      shift: sh ? { property: sh.property_id, sec: sh.sec, startedAt:+sh.started_at,
+        lat:sh.target_lat===null?null:+sh.target_lat,lng:sh.target_lng===null?null:+sh.target_lng,
+        out:sh.start_dist_m>200 } : null, todaySec: todaySec[0].s },
     templates, roster,
     ...(office?{mapConfig}:{}),
-    items: items.map(i => ({ id: i.id, n: i.name, sku: i.sku, unit: i.unit, sup: i.sup, min: +i.min_stock, price: +i.sale_price, photo:i.photo })),
+    items: items.map(i => ({ id: i.id, n: i.name, sku: i.sku, barcode:i.barcode, unit: i.unit, sup: i.sup, min: +i.min_stock, price: +i.sale_price, photo:i.photo })),
     suppliers: Object.fromEntries(sups.map(s => [s.name, s.phone])),
-    tx: tx.map(t => ({ h: t.op_time, item: t.item_id, qty: +t.quantity, obj: t.property_id, task: t.task_name, who: t.who })),
+    tx: tx.map(t => ({ h: t.op_time, item: t.item_id, qty: +t.quantity, obj: t.property_id, task: t.task_name, who: t.who,...(field?{evidence:t.evidence_file_id}:{}) })),
     notes: notes.map(n => ({ txt: n.message, kind: n.kind, h: n.op_time, objId: n.property_id })),
     cart: cart.map(c => ({ id: c.item_id, qty: +c.quantity, who: c.author })),
     po: pos.map(o => ({ id: o.id, sup: o.sup, author: o.author, status: o.status, sum: +o.total_amount,

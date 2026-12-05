@@ -36,6 +36,7 @@ services:
       MAP_TILE_URL: ${MAP_TILE_URL:-}
       MAP_TILE_CREDIT: ${MAP_TILE_CREDIT:-}
       MAP_TILE_CREDIT_URL: ${MAP_TILE_CREDIT_URL:-}
+      WEB_PUSH_CONTACT: ${WEB_PUSH_CONTACT:-}
     volumes:
       - uploads:/data/uploads
     ports:

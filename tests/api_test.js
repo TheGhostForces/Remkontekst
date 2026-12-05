@@ -314,4 +314,62 @@ const JPEG=Buffer.concat([Buffer.from([0xFF,0xD8,0xFF,0xE0]),Buffer.alloc(40,1)]
    !(await orl.st()).objs.find(o=>o.id===property).docs.some(d=>d.id===video?.file));
  const earlier=await orl.req('GET',taskUrl+'?before='+message.j?.result?.id);
  ok('discussion history excludes the cursor entry',earlier.s===200&&earlier.j?.entries.length===0);
+ const foremanState=await gro.st();
+ const fieldReceipt=()=>({id:randomUUID(),owner:foremanState.me.id,epoch:foremanState.offline.epoch});
+ const workId=randomUUID();
+ const work={property:2,id:workId,title:'Принять доставку плитки',date:foremanState.today};
+ const scheduledWork=await leb.op('fieldJob.create',work);
+ ok('manager schedules a standalone task without extending the construction schedule',scheduledWork.s===200&&
+   scheduledWork.j.state.objs.find(o=>o.id===work.property).jobs?.some(j=>j.id===workId)&&
+   scheduledWork.j.state.objs.find(o=>o.id===work.property).tasks.length===foremanState.objs.find(o=>o.id===work.property).tasks.length,scheduledWork.j?.error);
+ const completedWork=await gro.op('fieldJob.complete',{property:work.property,id:workId},fieldReceipt());
+ ok('assigned foreman can complete a standalone task through the offline queue',completedWork.s===200&&
+   completedWork.j.state.objs.find(o=>o.id===work.property).jobs?.find(j=>j.id===workId)?.done,completedWork.j?.error);
+ ok('clients and outside managers cannot access internal jobs',
+   (await cl.st()).objs[0]?.jobs===undefined&&(await orl.op('fieldJob.create',work)).s===403);
+ const defect={property,id:randomUUID(),kind:'defect',title:'Трещина у входа',date:foremanState.today};
+ const defectReceipt=fieldReceipt();
+ const loggedDefect=await gro.op('fieldJob.create',defect,defectReceipt);
+ await gro.op('fieldJob.create',defect,defectReceipt);
+ ok('queued defect reaches office once and stays internal',loggedDefect.s===200&&
+   (await orl.st()).objs.find(o=>o.id===property).jobs?.filter(j=>j.id===defect.id&&j.kind==='defect').length===1,loggedDefect.j?.error);
+ const pendingReport=reportForm(mp4Header,'video/mp4'), reportReceipt=fieldReceipt();
+ pendingReport.append('offline',JSON.stringify(reportReceipt));
+ const queuedReport=await gro.req('POST',reportUrl,null,pendingReport);
+ const repeatedReport=await gro.req('POST',reportUrl,null,pendingReport);
+ ok('offline video retries preserve one stored attachment',queuedReport.s===200&&repeatedReport.s===200&&
+   queuedReport.j?.result?.id&&queuedReport.j.result.id===repeatedReport.j?.result?.id,queuedReport.j?.error);
+ const capture=Date.now();
+ const offlineShift=await gro.op('shift.start',{property,lat:coords.lat,lng:coords.lng,capturedAt:capture},fieldReceipt());
+ await new Promise(resolve=>setTimeout(resolve,1100));
+ const offlineEnd=await gro.op('shift.end',{property,lat:coords.lat,lng:coords.lng,capturedAt:capture+1000},fieldReceipt());
+ ok('offline shift replay preserves captured times',offlineShift.s===200&&offlineEnd.s===200&&
+   (await orl.st()).shifts?.some(s=>s.property===property&&s.seconds===1),offlineShift.j?.error || offlineEnd.j?.error);
+ const barcode='CODE-'+fixture;
+ const itemBarcode=await dir.op('settings.item.save',{...material,id:item,barcode});
+ ok('stored supplier barcode is included in mobile catalog',itemBarcode.s===200&&(await gro.st()).items.some(i=>i.id===item&&i.barcode===barcode),itemBarcode.j?.error);
+ const mediaForm=(op,args,offline)=>{
+   const form=new FormData();
+   form.append('op',op);
+   form.append('args',JSON.stringify(args));
+   form.append('offline',JSON.stringify(offline));
+   form.append('media',new Blob([JPEG],{type:'image/jpeg'}),'stock.jpg');
+   return form;
+ };
+ const jobPhoto=await gro.req('POST','/api/field-media',null,mediaForm('fieldJob.media',{property:work.property,id:workId},fieldReceipt()));
+ const jobAttachment=jobPhoto.j?.state?.objs.find(o=>o.id===work.property).jobs?.find(j=>j.id===workId)?.media[0];
+ ok('foreman adds private photo evidence to a standalone job',jobPhoto.s===200&&jobAttachment?.mime==='image/jpeg'&&
+   (await orl.req('GET','/api/files/'+jobAttachment.id)).s===404,jobPhoto.j?.error);
+ const balance=(await gro.st()).ST.obj[2][2];
+ const inventoryForm=mediaForm('inventory.check',{property:2,counts:[{item:2,qty:balance+1,expected:balance}]},fieldReceipt());
+ const stockTake=await gro.req('POST','/api/field-media',null,inventoryForm);
+ const repeatedTake=await gro.req('POST','/api/field-media',null,inventoryForm);
+ const evidence=stockTake.j?.state?.objs.find(o=>o.id===2).inventoryPhotos[0]?.id;
+ ok('inventory saves photo and quantity atomically across retries',stockTake.s===200&&repeatedTake.s===200&&
+   repeatedTake.j.state.ST.obj[2][2]===balance+1&&repeatedTake.j.state.objs.find(o=>o.id===2).inventoryPhotos.filter(p=>p.id===evidence).length===1,
+   stockTake.j?.error);
+ ok('stale inventory checks cannot overwrite a newer count',(await gro.op('inventory.check',
+   {property:2,counts:[{item:2,qty:balance,expected:balance}]},fieldReceipt())).s===409);
+ const shiftRate=(await dir.st()).shifts.find(s=>s.property===property&&s.seconds===1)?.rate;
+ ok('offline shift retains wage snapshotted from rate history',shiftRate===450);
  console.log(`pass ${pass}, fail ${bad}`);process.exit(bad?1:0)})();

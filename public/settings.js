@@ -72,7 +72,7 @@ function cfgRecord(tab,id){
   }
   const material=tab==='materials';
   const details=material?`${item.id&&!item.stocked?'<label class="hd"><input type="checkbox" name="stocked"> Вести складской учёт</label>':''}
-    ${cfgField('sku','Артикул',item.sku)}${cfgSelect('supplier','Поставщик',CFG.data.suppliers.map(i=>[i.id,i.name]),item.supplier,'Выберите поставщика')}
+    ${cfgField('sku','Артикул',item.sku)}${cfgField('barcode','Штрихкод',item.barcode)}${cfgSelect('supplier','Поставщик',CFG.data.suppliers.map(i=>[i.id,i.name]),item.supplier,'Выберите поставщика')}
     ${cfgField('cost','Закупочная цена, ₽',item.cost??0,'type="number" step="0.01" min="0"')}
     ${cfgField('minimum','Минимальный остаток',item.minimum??0,'type="number" step="0.01" min="0"')}
     <div class="fld"><label for="cfg-photo">Фото материала</label><input id="cfg-photo" class="inp" type="file" name="photo" accept="image/jpeg,image/png,image/webp"></div>`:'';

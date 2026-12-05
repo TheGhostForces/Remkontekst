@@ -45,7 +45,7 @@ async function saveSupplier(x,a) {
 
 async function saveItem(x,a) {
   const id=recordId(x,a.id);
-  const [old]=id===null?[]:await x.q('SELECT id,item_type,unit,stocked FROM items WHERE id=$1 AND catalogued',[id]);
+  const [old]=id===null?[]:await x.q('SELECT id,item_type,unit,stocked,barcode FROM items WHERE id=$1 AND catalogued',[id]);
   if (id!==null&&!old) x.fail('Позиция не найдена',404);
   const name=requiredText(x,a.name,'Название',160);
   const itemType=old?.item_type||a.type;
@@ -53,21 +53,24 @@ async function saveItem(x,a) {
   const unit=old?.unit||requiredText(x,a.unit,'Единица измерения',25);
   const sale=amount(x,a.sale,'Цена в смете',10000000);
   const stocked=old?.stocked||(!old&&itemType==='material')||(itemType==='material'&&a.stocked===true);
-  let cost=null, sku=null, supplier=null, minimum=null;
+  let cost=null, sku=null, supplier=null, minimum=null, barcode=null;
   if (stocked) {
     sku=requiredText(x,a.sku,'Артикул',60);
+    barcode=a.barcode===undefined?old?.barcode??null:optionalText(x,a.barcode,'Штрихкод',80);
+    if(barcode&&!/^[\x21-\x7e]+$/.test(barcode))x.fail('Штрихкод должен содержать латинские символы или цифры без пробелов');
+    if(barcode&&(await x.q('SELECT 1 FROM items WHERE lower(barcode)=lower($1) AND id IS DISTINCT FROM $2',[barcode,id])).length) x.fail('Штрихкод уже используется',409);
     supplier=recordId(x,a.supplier);
     if (!supplier||!(await x.q('SELECT 1 FROM suppliers WHERE id=$1',[supplier])).length) x.fail('Выберите поставщика');
     cost=amount(x,a.cost,'Закупочная цена',10000000);
     minimum=amount(x,a.minimum,'Минимальный остаток',10000000);
     if ((await x.q('SELECT 1 FROM items WHERE stocked AND lower(sku)=lower($1) AND id IS DISTINCT FROM $2',[sku,id])).length) x.fail('Артикул уже используется',409);
   }
-  const values=[name,unit,itemType,sale,stocked,cost,sku,supplier,minimum];
+  const values=[name,unit,itemType,sale,stocked,cost,sku,supplier,minimum,barcode];
   const rows=id===null
-    ?await x.q(`INSERT INTO items(id,name,unit,item_type,sale_price,stocked,avg_purchase_price,sku,supplier_id,min_stock,catalogued)
-      VALUES(nextval('catalog_item_seq'),$1,$2,$3,$4,$5,$6,$7,$8,$9,true) RETURNING id`,values)
+    ?await x.q(`INSERT INTO items(id,name,unit,item_type,sale_price,stocked,avg_purchase_price,sku,supplier_id,min_stock,barcode,catalogued)
+      VALUES(nextval('catalog_item_seq'),$1,$2,$3,$4,$5,$6,$7,$8,$9,$10,true) RETURNING id`,values)
     :await x.q(`UPDATE items SET name=$1,unit=$2,item_type=$3,sale_price=$4,stocked=$5,avg_purchase_price=$6,sku=$7,
-      supplier_id=$8,min_stock=$9 WHERE id=$10 RETURNING id`,[...values,id]);
+      supplier_id=$8,min_stock=$9,barcode=$10 WHERE id=$11 RETURNING id`,[...values,id]);
   return rows[0];
 }
 
@@ -109,7 +112,7 @@ async function savePhoto(x,a) {
 async function loadSettings(q) {
   const [items,suppliers,employees,templates]=await Promise.all([
     q(`SELECT i.id,i.name,i.unit,i.item_type type,i.sale_price sale,i.avg_purchase_price cost,i.stocked,
-      i.sku,i.supplier_id supplier,i.min_stock minimum,p.item_id IS NOT NULL photo
+      i.sku,i.barcode,i.supplier_id supplier,i.min_stock minimum,p.item_id IS NOT NULL photo
       FROM items i LEFT JOIN catalog_photos p ON p.item_id=i.id WHERE i.catalogued ORDER BY i.name,i.id`),
     q('SELECT id,name,contact_person contact,phone,email FROM suppliers ORDER BY name,id'),
     q('SELECT id,full_name name,login,role,phone,active,hourly_rate rate FROM users ORDER BY full_name,id'),

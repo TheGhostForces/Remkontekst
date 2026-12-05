@@ -185,8 +185,15 @@ h1{font-size:22px}h2{font-size:16px}h3{font-size:14px}
 .field-entries{max-height:42vh;overflow:auto;margin:8px 0}
 .field-entry{padding:9px 0;border-bottom:1px solid var(--line)}
 .field-text{white-space:pre-wrap;overflow-wrap:anywhere;margin-top:3px}
-.field-entry video{display:block;width:100%;max-height:230px;margin-top:8px}
-.field-panel [hidden]{display:none}
+.field-entries video{display:block;width:100%;max-height:230px;margin-top:8px}
+.field-panel [hidden],#fm-camera[hidden]{display:none}
+.field-jobs{margin-top:12px}
+.field-job{display:flex;width:100%;margin:6px 0;justify-content:space-between;text-align:left;overflow-wrap:anywhere}
+.field-job small{display:block}
+.field-image,#fm-camera{display:block;max-width:100%;max-height:230px;border-radius:8px;margin:6px 0}
+.field-stage{display:flex;align-items:center;gap:6px}
+.field-stage .task{flex:1;min-width:0}
+.field-project-photo{width:100%;max-height:150px;aspect-ratio:3/1;object-fit:cover;border-radius:8px;margin-top:8px}
 </style>
 <link rel="manifest" href="/manifest.webmanifest">
 <link rel="apple-touch-icon" href="/icons/proplus-192.png">
@@ -204,6 +211,8 @@ h1{font-size:22px}h2{font-size:16px}h3{font-size:14px}
 <script src="/settings.js"></script>
 <script src="/timeline.js"></script>
 <script src="/project-work.js"></script>
+<script src="/vendor/zxing/zxing-browser.min.js" defer></script>
+<script src="/foreman.js"></script>
 <script src="/field-notes.js"></script>
 <script>
 'use strict';
@@ -277,7 +286,7 @@ const paidSum=o=>o.pay.filter(p=>p.paid).reduce((a,p)=>a+p.pct/100*tot(o),0);
 const debtOf=o=>o.pay.filter(p=>!p.paid&&p.due<0).reduce((a,p)=>a+p.pct/100*tot(o),0);
 /* ===== состояние интерфейса ===== */
 const S={mode:'office',screen:'dash',objId:1,dash:'map',...dashboardFilterDefaults,mapFocus:null,portal:'office',bi:1,ptab:'До',shiftUser:'',shiftObject:'',shiftDate:''};
-const M={screen:'feed',objId:1,taskK:null,shift:null,prev:0,loc:'obj',useGps:false,out:false};
+const M={screen:'feed',objId:1,taskK:null,shift:null,prev:0,loc:'obj',useGps:false,out:false,reminders:false};
 const O=()=>OBJ(S.objId);
 /* ===== офис: общие блоки ===== */
 const chip=o=>`<span class="chip s-${stat(o)}">${STN[stat(o)]}</span>`;
@@ -347,7 +356,7 @@ function vPassport(){
       <div class="docs">${o.docs.map(d=>`<a class="d" style="text-decoration:none;color:inherit" href="/api/files/${d.id}" target="_blank" rel="noopener">${ic('doc')}<span style="flex:1">${esc(d.title||'Документ')}</span><span class="muted sm">${d.d} · ${(d.size/1048576).toFixed(1)} МБ</span></a>`).join('')||(!o.handover?'<div class="empty">Документов пока нет. Загрузите договор, план БТИ или дизайн-проект (PDF, JPEG, PNG).</div>':'')}</div>${handoverLinks(o,false)}</div>
     <div class="card"><div class="hd"><h2>Лента событий</h2><span class="sp"></span><span class="tag">${ic('lock',12)} не редактируется</span></div>
       <div class="tl">${o.tl.slice(0,8).map(e=>`<div class="e"><span class="muted sm">${e.d===0?'сегодня':fd(e.d)} ${e.h}</span><span>${esc(e.txt)} <span class="muted sm">— ${esc(e.who)}</span></span><span class="muted sm">${e.ip}</span></div>`).join('')}</div></div>
-  </div>`}
+  </div>${canUseField()?fieldJobs(o):''}`}
 
 /* --- Форма 3: смета --- */
 /* --- Форма 5: склад --- */
@@ -374,7 +383,9 @@ function vStock(){
   <div class="grid g2" style="margin-top:16px">
     <div class="card"><h2>Корзина заявки с объектов</h2>${DB.cart.length?`<table class="tbl"><tbody>${DB.cart.map(c=>{const it=ITEMS.find(i=>i.id===c.id);return`<tr><td>${esc(it.n)}</td><td class="num b">${c.qty} ${esc(it.unit)}</td><td class="muted sm">${esc(c.who)}</td></tr>`}).join('')}</tbody></table>`:'<div class="empty">Пусто. Прораб добавляет позиции голосом в «Прораб+».</div>'}</div>
     <div class="card"><h2>Заявки поставщикам</h2><div style="overflow:auto"><table class="tbl"><tbody>${DB.po.map(p=>`<tr><td>№${p.id}<div class="sm muted">${esc(p.created||'')}</div></td><td>${esc(p.sup)}${p.address?`<div class="sm muted">${esc(p.address)}<br>Поставка к ${esc(p.due)}</div>`:''}</td><td><span class="tag">${esc(p.status)}</span></td><td class="num b">${rub(p.sum)}</td><td><a class="btn sm" href="/api/purchase-orders/${p.id}/pdf" download>PDF</a> <button class="btn sm" data-a="orderEmail" data-id="${p.id}">Шаблон письма</button> ${p.status==='К отправке'&&canBuy()?`<button class="btn sm" data-a="markPoSent" data-id="${p.id}">Отметить отправленным</button> <button class="btn sm" data-a="cancelPoDraft" data-id="${p.id}">Отменить черновик</button>`:''} ${p.status==='Отправлен'&&canBuy()?`<button class="btn sm" data-a="receive" data-id="${p.id}">Принять</button>`:''}</td></tr>`).join('')}</tbody></table></div></div></div>
-  <div class="card" style="margin-top:16px"><h2>Последние движения</h2>${DB.tx.length?`<table class="tbl"><tbody>${DB.tx.slice(0,8).map(t=>`<tr><td class="muted">${t.h}</td><td>${esc(ITEMS.find(i=>i.id===t.item).n)}</td><td class="num b">${num(t.qty)}</td><td class="muted sm">${esc(short(OBJ(t.obj)))} · ${esc(t.task)}</td><td class="muted sm">${esc(t.who)}</td></tr>`).join('')}</tbody></table>`:'<div class="empty">Движений пока нет. Они появятся автоматически, когда прораб закроет этап.</div>'}</div>`}
+  <div class="card" style="margin-top:16px"><h2>Последние движения</h2>${DB.tx.length?`<table class="tbl"><tbody>${DB.tx.slice(0,8).map(t=>`<tr><td class="muted">${t.h}</td><td>${esc(ITEMS.find(i=>i.id===t.item).n)}</td><td class="num b">${num(t.qty)}</td><td class="muted sm">${esc(short(OBJ(t.obj)))} · ${esc(t.task)}</td><td class="muted sm">${esc(t.who)} ${t.evidence?`<a href="/api/files/${t.evidence}" target="_blank" rel="noopener">Фото</a>`:''}</td></tr>`).join('')}</tbody></table>`:'<div class="empty">Движений пока нет. Они появятся автоматически, когда прораб закроет этап.</div>'}</div>
+  ${DB.objs.some(o=>o.inventoryPhotos?.length)?`<div class="card" style="margin-top:16px"><h2>Фото инвентаризации</h2><div class="docs">
+    ${DB.objs.flatMap(o=>o.inventoryPhotos?.map(photo=>`<a class="d" href="/api/files/${photo.id}" target="_blank" rel="noopener">${esc(short(o))} · ${esc(photo.time)}</a>`)||[]).join('')}</div></div>`:''}`}
 
 /* --- Форма 6: клиентский портал --- */
 function handoverLinks(o, canSign){
@@ -485,22 +496,34 @@ function vMobile(){
   return`<div class="stage"><div class="phone"><div class="pstat"><span>${clock()}</span><span class="pill ${connected?'':'off'}">${ic('wifi',14)}${connected?'Онлайн':'Нет связи'}</span></div>
     <div class="pbody">${fieldQueueStatus()}${body}</div>
     <nav class="pnav">${nav.map(n=>`<button class="${act===n[0]?'on':''}" data-a="m" data-s="${n[0]}">${ic(n[2],24)}${n[1]}</button>`).join('')}</nav></div>
-    <aside class="hint"><h3>Как это работает</h3><ol><li>Откройте задачу «Электрика» на объекте «Ленина 10».</li><li>У каждого пункта нажмите камеру и сделайте снимок — только после этого можно поставить галочку.</li><li>«Сдать этап» спишет материалы и обновит график, склад и ленту в офисе.</li></ol>Без сети фото и отметки ждут отправки на этом устройстве.</aside></div>`}
-function mFeed(){const Ls=DB.objs;const od=Ls.reduce((a,o)=>a+overdue(o).length,0);
-  return`<div class="ptitle"><h1>Мои объекты</h1><button class="round" data-a="voice" aria-label="Голосовой ввод">${ic('mic',24)}</button></div>
+    <aside class="hint"><h3>Работа без связи</h3><p>Задания, отчёты и складские операции сохраняются на устройстве. После восстановления связи откройте «Прораб+», чтобы отправить их.</p></aside></div>`}
+function mFeed(){const Ls=DB.objs;
+  const lateJobs=o=>o.jobs?.filter(j=>!j.done&&j.date<fieldToday()).length||0;
+  const od=Ls.reduce((a,o)=>a+overdue(o).length+lateJobs(o),0);
+  return`<div class="ptitle"><h1>Мои объекты</h1><button class="round" data-a="fmVoice" aria-label="Голосовая заявка на материал">${ic('mic',24)}</button></div>
   <div class="alertbig"><div class="n ${od?'':'zero'}">${od}</div><div><b>Сегодня просрочено задач</b><div class="muted sm">${od?'Откройте объект, чтобы увидеть какие':'Всё идёт по графику'}</div></div></div>
-  ${Ls.map(o=>`<div class="mcard"><div class="hd"><b style="font-size:16px">${esc(short(o))}</b><span class="sp"></span>${chip(o)}</div><div class="muted sm">${esc(o.type)}${o.client?' · '+esc(o.client):''}</div>${ribbon(o)}
-    <div class="hd sm"><span class="muted">Готово ${prog(o)}%</span><span class="sp"></span>${overdue(o).length?`<span style="color:var(--alarm);font-weight:600">просрочено: ${overdue(o).length}</span>`:''}</div>
-    <div class="hd"><button class="mbtn" style="min-height:46px;font-size:15px" data-a="mOpen" data-id="${o.id}">Открыть</button><button class="mbtn ok" style="min-height:46px;font-size:15px" data-a="mShift" data-id="${o.id}">Начать смену</button></div></div>`).join('')}
+  ${Ls.map(o=>{const photo=o.photos?.findLast(p=>p.file),late=overdue(o).length+lateJobs(o);return `<div class="mcard"><div class="hd"><b style="font-size:16px">${esc(short(o))}</b><span class="sp"></span>${chip(o)}</div><div class="muted sm">${esc(o.type)}${o.client?' · '+esc(o.client):''}</div>
+    ${photo&&!FIELD_DISCONNECTED?`<img class="field-project-photo" loading="lazy" src="/api/files/${photo.file}" alt="${esc(photo.room)}">`:''}${ribbon(o)}
+    <div class="hd sm"><span class="muted">Готово ${prog(o)}%</span><span class="sp"></span>${late?`<span style="color:var(--alarm);font-weight:600">просрочено: ${late}</span>`:''}</div>
+    <div class="hd"><button class="mbtn" style="min-height:46px;font-size:15px" data-a="mOpen" data-id="${o.id}">Открыть</button><button class="mbtn ok" style="min-height:46px;font-size:15px" data-a="mShift" data-id="${o.id}">${M.shift?.objId===o.id?'Текущая смена':'Начать смену'}</button></div></div>`}).join('')}
   <button class="mbtn dng" data-a="sos">SOS / Авария</button>`}
 function mObj(){const o=MO();const m=sched(o);
   const T=Timeline.hierarchy(o.tasks).filter(({task})=>task.status!=='done').sort((a,b)=>m[a.task.k].s-m[b.task.k].s);
   const completed=o.tasks.filter(t=>t.status==='done');
-  return`<div class="ptitle"><h1>${esc(short(o))}</h1><button class="round sm" data-a="voice" aria-label="Голосовой ввод">${ic('mic',20)}</button></div>
+  const dayDiff=Math.round((new Date(fieldToday()+'T00:00:00Z')-Date.UTC(TODAY.getFullYear(),TODAY.getMonth(),TODAY.getDate()))/864e5);
+  const today=T.filter(({task})=>task.status==='work'||m[task.k].s<=dayDiff);
+  const upcoming=T.filter(({task})=>task.status!=='work'&&m[task.k].s>dayDiff);
+  const row=({task:t,depth})=>{
+    const lock=!canStart(o,t),f=Math.round(clFrac(t)*100);
+    return `<div class="field-stage"><button class="task ${lock?'lock':''}" style="padding-left:${12+depth*8}px" data-a="mTask" data-k="${t.k}"><span class="cb">${ic('check',18)}</span><div style="flex:1"><b>${depth?'↳ ':''}${esc(t.n)}</b><div class="muted sm">${lock?'Ждёт: '+pending(o,t).map(task=>esc(task.n)).join(', '):'до '+fd(m[t.k].e)+(m[t.k].e<dayDiff?' · просрочено':'')}</div>${f?`<div class="bar" style="margin-top:6px"><i style="width:${f}%"></i></div>`:''}</div>${lock?ic('lock'):ic('cam')}</button>
+      ${fieldButton(o,'report',t.id,'Фото / видео',t.n)}</div>`;
+  };
+  return`<div class="ptitle"><h1>${esc(short(o))}</h1><button class="round sm" data-a="fmVoice" aria-label="Голосовая заявка на материал">${ic('mic',20)}</button></div>
   <div class="hd sm">${DB.objs.map(x=>`<button class="btn sm ${x.id===o.id?'pri':''}" data-a="mOpen" data-id="${x.id}">${esc(short(x))}</button>`).join('')}</div>
-  <div class="muted sm">Наряд-задание на сегодня · ${fd(0)}</div>
-  ${T.map(({task:t,depth})=>{const lock=!canStart(o,t);const f=Math.round(clFrac(t)*100);
-    return`<button class="task ${lock?'lock':''}" style="padding-left:${12+depth*8}px" data-a="mTask" data-k="${t.k}"><span class="cb">${ic('check',18)}</span><div style="flex:1"><b>${depth?'↳ ':''}${esc(t.n)}</b><div class="muted sm">${lock?'Ждёт: '+pending(o,t).map(task=>esc(task.n)).join(', '):'до '+fd(m[t.k].e)+(m[t.k].e<0?' · просрочено':'')}</div>${f?`<div class="bar" style="margin-top:6px"><i style="width:${f}%"></i></div>`:''}</div>${lock?ic('lock'):ic('cam')}</button>`}).join('')||'<div class="empty">Все этапы закрыты. Менеджер может сдавать объект.</div>'}
+  <div class="muted sm">Наряд-задание на сегодня · ${fd(dayDiff)}</div>
+  ${today.map(row).join('')||'<div class="empty">На сегодня этапов нет.</div>'}
+  ${fieldJobs(o,true)}
+  ${upcoming.length?`<details class="mcard"><summary>Предстоящие этапы</summary>${upcoming.map(row).join('')}</details>`:''}
   ${completed.length?`<details class="mcard"><summary>Завершённые этапы</summary><div class="field-actions">${completed.map(t=>`<button class="btn" data-a="mTask" data-k="${t.k}">${esc(t.n)}</button>`).join('')}</div></details>`:''}
   ${o.photos?.some(p=>p.file)?`<details class="mcard"><summary>Фото объекта</summary><div class="photos">${o.photos.filter(p=>p.file).map(p=>`<div><div class="ph"><a href="/api/files/${p.file}" target="_blank" rel="noopener"><img src="/api/files/${p.file}" loading="lazy" alt="${esc(p.room)}"></a><span>${esc(p.room)}</span></div><div class="field-actions">${fieldButton(o,'photo',p.id,'Чат по фото',p.room)}</div></div>`).join('')}</div></details>`:''}`}
 function mCheck(){const o=MO(),t=TK(o,M.taskK);if(!t)return mObj();
@@ -516,12 +539,13 @@ function mCheck(){const o=MO(),t=TK(o,M.taskK);if(!t)return mObj();
 function mStock(){const o=MO();const b=ST.obj[o.id]||{};
   return`<div class="ptitle"><h1>Склад на объекте</h1></div><div class="hd sm">${DB.objs.map(x=>`<button class="btn sm ${x.id===o.id?'pri':''}" data-a="mOpen" data-id="${x.id}" data-to="stock">${esc(short(x))}</button>`).join('')}</div>
   ${ITEMS.filter(i=>b[i.id]!==undefined).map(i=>`<div class="mcard"><div class="hd"><div style="flex:1"><b>${esc(i.n)}</b><div class="muted sm">Остаток: <b style="color:${b[i.id]?'var(--ink)':'var(--alarm)'}">${num(b[i.id])} ${esc(i.unit)}</b></div></div>
-    <button class="btn" data-a="wo" data-id="${i.id}" ${b[i.id]?'':'disabled'} aria-label="Списать единицу">−1</button><button class="btn" data-a="woAll" data-id="${i.id}" ${b[i.id]?'':'disabled'}>Списать всё</button></div></div>`).join('')||'<div class="empty">На этом объекте материалов пока нет.</div>'}
-  <button class="mbtn" data-a="scan">${ic('scan',22)} Инвентаризация</button>`}
+    <button class="btn" data-a="fmWriteoff" data-id="${i.id}" ${b[i.id]?'':'disabled'} aria-label="Списать единицу">−1</button><button class="btn" data-a="fmWriteoff" data-all="1" data-id="${i.id}" ${b[i.id]?'':'disabled'}>Списать всё</button></div></div>`).join('')||'<div class="empty">На этом объекте материалов пока нет.</div>'}
+  <button class="mbtn" data-a="fmInventory">${ic('scan',22)} Инвентаризация</button>`}
 function mTimer(){const o=M.shift?OBJ(M.shift.objId)||MO():MO();const on=!!M.shift;
   return`<div class="ptitle"><h1>Смена</h1></div><div class="muted sm">${esc(short(o))} · геозона 200 м</div>
   <button class="shift ${on?'on':''}" data-a="shiftBtn" ${!on&&o.locationSource==='unverified'?'disabled':''}>${on?'ЗАКОНЧИТЬ РАБОТУ':'НАЧАТЬ РАБОТУ'}</button>
   <div style="text-align:center">Сегодня отработано: <b id="wt" style="font-size:20px">${hms(shiftSec())}</b></div>
+  ${o.locationSource!=='unverified'?`<label class="mcard hd sm"><input type="checkbox" data-c="gpsReminders" ${M.reminders?'checked':''}> Напоминать о смене рядом с объектом, пока приложение открыто</label>`:''}
   ${o.locationSource==='demo'?`<div class="mcard"><label class="hd sm"><input type="checkbox" data-c="gps" ${M.useGps?'checked':''}> Определять место по GPS телефона</label>
   ${M.useGps?'<div class="muted sm">Координаты берутся с устройства и сверяются с адресом объекта.</div>':`<span class="sm muted">Демо-режим: подставляем координаты вместо GPS (адреса в данных вымышленные)</span><div class="hd"><button class="btn ${M.loc==='obj'?'pri':''}" data-a="loc" data-v="obj">На объекте</button><button class="btn ${M.loc==='away'?'pri':''}" data-a="loc" data-v="away">В другом районе</button></div>`}</div>`:o.locationSource==='unverified'&&!on?'<div class="mcard sm">Попросите менеджера указать точку объекта в паспорте.</div>':'<div class="mcard sm">При отметке смены приложение проверит геопозицию устройства.</div>'}
   ${on&&M.out?`<div class="banner warn" style="margin:0"><div class="sm">Смена начата вне геозоны ${esc(short(o))}. Руководство уведомлено.</div></div>`:''}
@@ -529,7 +553,7 @@ function mTimer(){const o=M.shift?OBJ(M.shift.objId)||MO():MO();const on=!!M.shi
 
 /* ===== окна и уведомления ===== */
 function toast(m,err){const t=document.createElement('div');t.className='tst'+(err?' err':'');t.textContent=m;$('#toast').append(t);setTimeout(()=>t.remove(),3600)}
-function modal(h){LocationMap.closePicker();$('#modal').innerHTML=h?`<div class="ov" data-a="ov"><div class="mod" role="dialog" aria-modal="true">${h}</div></div>`:''}
+function modal(h){LocationMap.closePicker();stopForemanCapture();$('#modal').innerHTML=h?`<div class="ov" data-a="ov"><div class="mod" role="dialog" aria-modal="true">${h}</div></div>`:''}
 const closeBtn=`<button class="btn" data-a="close">Закрыть</button>`;
 
 /* ===== связь с сервером ===== */
@@ -543,7 +567,9 @@ function applyState(s){
   if(!DB.objs.find(o=>o.id===S.objId))S.objId=(DB.objs[0]||{id:0}).id;
   if(!DB.objs.find(o=>o.id===M.objId))M.objId=S.objId;
   if(!(NAVROLE[ROLE]||[]).includes(S.screen))S.screen=(NAVROLE[ROLE]||['dash'])[0];
-  M.prev=ME.todaySec;M.shift=ME.shift?{t0:Date.now()-ME.shift.sec*1000,objId:ME.shift.property}:null;if(!M.shift)M.out=false;
+  M.prev=ME.todaySec;
+  M.shift=ME.shift?{t0:ME.shift.startedAt??Date.now()-ME.shift.sec*1000,objId:ME.shift.property,lat:ME.shift.lat,lng:ME.shift.lng}:null;
+  M.out=!!ME.shift?.out;
 }
 async function api(path,opt){const r=await fetch(path,{...opt,headers:{...HDR,...(opt&&opt.headers)}});let j=null;try{j=await r.json()}catch(e){}return{r,j}}
 async function showForemanState(){
@@ -568,6 +594,7 @@ async function startState(state){
       FIELD_OFFLINE_READY=true;
     }else{
       await ForemanOffline.forget();
+      await ForemanOffline.clearThreads();
     }
   }catch{}
 }
@@ -613,7 +640,9 @@ async function syncForeman(){
       try{
         const {args,offline,name,photo}=entry;
         const signal=typeof AbortSignal.timeout==='function'?AbortSignal.timeout(15000):undefined;
-        const response=photo
+        const response=photo&&name!=='checklist.photo'
+          ?await sendFieldMedia(name,args,photo,offline)
+          :photo
           ?await api('/api/offline-checklist-photo?'+new URLSearchParams({...args,...offline}),{
             method:'POST',body:photo,signal,headers:{'Content-Type':photo.type||'application/octet-stream'},
           })
@@ -646,6 +675,7 @@ async function syncForeman(){
     else await send();
     await showForemanState();
     render();
+    void refreshOpenField();
   }catch{}finally{FIELD_SYNC=false}
 }
 
@@ -658,7 +688,7 @@ function fieldQueueStatus(){
   return `<div class="banner warn" role="status">Ожидают подтверждения сервера: ${count}</div>`;
 }
 async function op(name,args){
-  if(ROLE==='foreman'&&FIELD_OFFLINE_READY&&['checklist.toggle','task.complete','stock.writeoff'].includes(name))return queueForeman(name,args);
+  if(ROLE==='foreman'&&FIELD_OFFLINE_READY&&foremanQueuedOps.has(name))return queueForeman(name,args);
   try{const{r,j}=await api('/api/op',{method:'POST',body:JSON.stringify({op:name,args})});
     if(r.status===401){ME=null;render();toast('Сессия истекла. Войдите снова',1);return null}
     if(!r.ok){toast((j&&j.error)||'Ошибка',1);return null}
@@ -677,6 +707,8 @@ async function upload(blob,params){
 const demoPos=o=>M.loc==='away'?{lat:o.lat+.0126,lng:o.lng+.0126}:{lat:o.lat+.0004,lng:o.lng+.0004};
 function getPos(o,quiet=false){
   if(o.locationSource==='demo'&&!M.useGps)return Promise.resolve(demoPos(o));
+  const recent=recentForemanPosition(o.id);
+  if(recent)return Promise.resolve(recent);
   return new Promise(resolve=>{
     const finish=point=>{
       clearTimeout(timer);
@@ -687,7 +719,7 @@ function getPos(o,quiet=false){
     const timer=setTimeout(()=>finish(null),5500);
     if(!navigator.geolocation){finish(null);return}
     navigator.geolocation.getCurrentPosition(p=>finish({lat:p.coords.latitude,lng:p.coords.longitude}),()=>finish(null),
-      {timeout:5000,enableHighAccuracy:true});
+      {timeout:5000,maximumAge:5000,enableHighAccuracy:true});
   });
 }
 
@@ -704,12 +736,29 @@ function render(){
     LocationMap.mount(mapHost,dashboardObjects(),DB.mapConfig,NAVROLE[ROLE].includes('passport'));
     if(S.mapFocus!==null){LocationMap.focus(S.mapFocus);S.mapFocus=null;}
   }else if(!ME)LocationMap.clear();
+  observeForemanLocation();
+  if(ME&&!['foreman','client'].includes(ROLE)){
+    const url=new URL(location.href);
+    if(url.searchParams.has('sos')){
+      url.searchParams.delete('sos');
+      history.replaceState(null,'',url);
+      void act('bell',{});
+    }
+  }
 }
 
 /* ===== действия ===== */
 const ROOMS=['Кухня','Гостиная','Спальня','Ванная','Коридор','Балкон'];
+let fmBusy=false;
 async function act(a,d){
   if(a.startsWith('field')){await fieldAction(a,d);return}
+  if(a.startsWith('fm')){
+    if(fmBusy)return;
+    fmBusy=true;
+    try{await foremanAction(a,d)}catch(error){toast(error.message||'Не удалось выполнить действие',1)}
+    finally{fmBusy=false}
+    return;
+  }
   if(a.startsWith('cfg')){try{await settingsAction(a,d)}catch{toast('Не удалось сохранить изменения',1)}render();return}
   const o=OBJ(S.objId);let r;
   if(['foldEstimate','addLine','addLineGo','estimateArchive','estimateCompare'].includes(a)||a.startsWith('work')){
@@ -754,12 +803,14 @@ async function act(a,d){
     const pending=ROLE==='foreman'&&window.ForemanOffline?await ForemanOffline.list(ME.id):[];
     if(pending.length&&!confirm('Удалить все неподтверждённые операции на этом устройстве и выйти?'))return;
     try{
+      if(ROLE!=='foreman'&&ROLE!=='client')await forgetOfficePush().catch(()=>{});
       const response=await api('/api/logout',{method:'POST'});
       if(!response.r.ok)throw new Error('logout');
       for(const entry of pending)await ForemanOffline.remove(entry.sequence);
       await window.ForemanOffline?.forget();
+      await window.ForemanOffline?.clearThreads();
     }catch{toast('Для выхода нужна связь с сервером',1);return}
-    ME=null;ROLE=null;FIELD_STATE=null;FIELD_QUEUE=[];DB.objs=[];CFG.data=null;CFG.draft=null;CFG.dirty=false;
+    ME=null;ROLE=null;FIELD_STATE=null;FIELD_QUEUE=[];M.reminders=false;DB.objs=[];CFG.data=null;CFG.draft=null;CFG.dirty=false;
     Object.assign(S,dashboardFilterDefaults,{mapFocus:null});break}
   case'retryField':case'discardField':{
     const entry=FIELD_QUEUE[0];
@@ -772,7 +823,7 @@ async function act(a,d){
     if(!FIELD_QUEUE.length&&navigator.onLine){try{await load()}catch{}}
     void syncForeman();break}
   case'reset':if(confirm('Вернуть демо-данные? Все изменения и загруженные файлы будут удалены.')){const x=await api('/api/reset',{method:'POST'});if(!x.r.ok)toast(x.j.error,1);else{await load();toast('Демо-данные восстановлены')}}break;
-  case'bell':modal(`<h2>Уведомления</h2>${DB.notes.length?DB.notes.map(n=>`<div class="hd" style="padding:8px 0;border-bottom:1px solid var(--line);align-items:flex-start"><span style="color:${n.kind==='sos'?'var(--alarm)':n.kind==='warn'?'var(--rough)':'var(--mute)'}">${ic(n.kind==='info'?'bell':'alert')}</span><div style="flex:1">${esc(n.txt)}</div><span class="muted sm">${n.h}</span></div>`).join(''):'<div class="empty">Новых уведомлений нет</div>'}<div class="acts">${DB.notes.length&&isStaff()?'<button class="btn" data-a="clearN">Очистить</button>':''}${closeBtn}</div>`);return;
+  case'bell':modal(`<h2>Уведомления</h2>${DB.notes.length?DB.notes.map(n=>`<div class="hd" style="padding:8px 0;border-bottom:1px solid var(--line);align-items:flex-start"><span style="color:${n.kind==='sos'?'var(--alarm)':n.kind==='warn'?'var(--rough)':'var(--mute)'}">${ic(n.kind==='info'?'bell':'alert')}</span><div style="flex:1">${esc(n.txt)}</div><span class="muted sm">${n.h}</span></div>`).join(''):'<div class="empty">Новых уведомлений нет</div>'}<div class="acts">${DB.notes.length&&isStaff()?'<button class="btn" data-a="clearN">Очистить</button>':''}<button class="btn sm" data-a="fmPushOpen">Уведомления SOS</button>${closeBtn}</div>`);return;
   case'clearN':await op('notifications.clear');modal('');break;
   case'newObj':modal(`<h2>Новый объект</h2><div class="fld"><label>Адрес</label><input class="inp" id="n_addr" placeholder="ул. Лесная, 4, кв. 12"></div><div class="fld"><label>Клиент</label><input class="inp" id="n_cl" placeholder="ФИО или организация"></div><div class="fld"><label>Телефон (последние 4 цифры — код клиента для входа в портал)</label><input class="inp" id="n_ph" placeholder="+7 900 000-00-00"></div><div class="fld"><label>Площадь, м²</label><input class="inp" id="n_ar" type="number" value="45" min="5"></div>${cfgSelect('newTemplate','Шаблон объекта',DB.templates.map(t=>[t.id,t.name]),1)}${locationFields()}<div class="acts">${closeBtn}<button class="btn pri" data-a="createObj">Создать объект</button></div>`);return;
   case'createObj':{r=await op('property.create',{addr:$('#n_addr').value,client:$('#n_cl').value,phone:$('#n_ph').value,area:$('#n_ar').value,templateId:$('#cfg-newTemplate').value,...locationPayload()});if(!r)return;
@@ -860,23 +911,36 @@ async function act(a,d){
     toast(r.queued?'Сдача этапа ожидает подтверждения':'Этап сдан. Материалы списаны');M.screen='obj';break;
   case'mShift':M.objId=+d.id;M.screen='timer';break;
   case'loc':M.loc=d.v;break;
-  case'shiftBtn':{if(!navigator.onLine||FIELD_DISCONNECTED){toast('Для отметки смены нужна связь с сервером',1);return}
-    const mo=M.shift?OBJ(M.shift.objId)||MO():MO();const p=await getPos(mo);if(!p)return;
-    if(!M.shift){r=await op('shift.start',{property:mo.id,lat:p.lat,lng:p.lng});if(!r)return;M.out=!r.inZone;toast(r.inZone?'Смена началась':`Вы в ${r.dist} м от объекта (допустимо 200). Руководство уведомлено`,!r.inZone)}
-    else{r=await op('shift.end',{lat:p.lat,lng:p.lng});if(!r)return;toast('Смена завершена: '+hms(shiftSec()))}
+  case'shiftBtn':{
+    if(fmBusy)return;
+    fmBusy=true;
+    try{
+      const ending=!!M.shift,mo=ending?OBJ(M.shift.objId):MO();
+      if(!mo)return;
+      const point=await getPos(mo);
+      if(!point)return;
+      r=await op(ending?'shift.end':'shift.start',{property:mo.id,...point,capturedAt:Date.now()});
+      if(!r)return;
+      if(r.queued)toast('Отметка смены сохранена для отправки');
+      else if(ending)toast('Смена завершена: '+hms(shiftSec()));
+      else toast(r.inZone?'Смена началась':'Вы в '+r.dist+' м от объекта. Руководство уведомлено',!r.inZone);
+    }finally{fmBusy=false}
     break}
-  case'sos':if(!navigator.onLine||FIELD_DISCONNECTED){toast('Для отправки SOS нужна связь с сервером',1);return}modal(`<h2>SOS / Авария</h2><p>Всем в офисе, включая директора, придёт уведомление с адресом объекта. Координаты устройства добавятся, если GPS доступен.</p><div class="acts">${closeBtn}<button class="btn dng" data-a="sosGo">Отправить сигнал</button></div>`);return;
-  case'sosGo':{const mo=MO();const p=await getPos(mo,true);if(!await op('sos',{property:mo.id,...p}))return;modal('');toast('Сигнал отправлен в офис');break}
-  case'wo':case'woAll':r=await op('stock.writeoff',{property:MO().id,item:+d.id,all:a==='woAll'});if(!r)return;if(r.zero)toast('Остаток 0');break;
-  case'scan':{if(FIELD_QUEUE.length){toast('Сначала синхронизируйте изменения по складу',1);return}const b=ST.obj[MO().id]||{};modal(`<h2>Инвентаризация</h2><p class="muted sm">Пересчитайте материалы на объекте и введите фактическое количество. Расхождения с учётом будут записаны.</p>${ITEMS.filter(i=>b[i.id]!==undefined).map(i=>`<div class="hd" style="margin:8px 0"><span style="flex:1">${esc(i.n)}<div class="muted sm">по учёту: ${num(b[i.id])} ${esc(i.unit)}</div></span><input class="inp num" type="number" min="0" step="0.1" data-count="${i.id}" value="${num(b[i.id])}" aria-label="Факт"></div>`).join('')}<div class="acts">${closeBtn}<button class="btn pri" data-a="scanGo">Сверить</button></div>`);return}
-  case'scanGo':{const counts=[...document.querySelectorAll('[data-count]')].map(e=>({item:+e.dataset.count,qty:e.value}));r=await op('inventory.check',{property:MO().id,counts});if(!r)return;
-    modal(`<h2>Сверка завершена</h2>${r.diffs.length?r.diffs.map(x=>`<div class="hd" style="padding:6px 0"><span style="flex:1">${esc(ITEMS.find(i=>i.id===x.item).n)}</span><span>учёт ${num(x.system)} → факт ${num(x.counted)}</span></div>`).join(''):'<p>Расхождений с учётом нет.</p>'}<div class="acts"><button class="btn pri" data-a="close">Готово</button></div>`);break}
-  case'voice':modal(`<h2>Голосовой ввод</h2><p class="muted sm">Скажите, например: «Добавь в закупку 5 мешков ротбанда».</p><div class="fld"><input class="inp" id="vtext" placeholder="Текст команды"></div><div class="acts">${closeBtn}<button class="btn" data-a="mic">${ic('mic')}Говорить</button><button class="btn pri" data-a="voiceGo">Добавить</button></div>`);return;
-  case'mic':{const SR=window.SpeechRecognition||window.webkitSpeechRecognition;if(!SR){toast('Распознавание речи недоступно в этом браузере — введите текст',1);return}const rc=new SR();rc.lang='ru-RU';rc.onresult=e=>{$('#vtext').value=e.results[0][0].transcript};rc.onerror=()=>toast('Не удалось распознать речь',1);rc.start();return}
-  case'voiceGo':{const t=($('#vtext').value||'').toLowerCase();const stems=[['ротбанд',1],['кабел',2],['гофр',3],['подрозетник',4],['краск',5],['клей',6],['клея',6],['ламинат',7],['грунт',8]];
-    const hit=stems.find(s=>t.includes(s[0]));if(!hit){toast('Не нашёл такой материал в справочнике',1);return}
-    const W={один:1,одну:1,два:2,две:2,три:3,четыре:4,пять:5,шесть:6,семь:7,десять:10};let q=+(t.match(/\d+/)||[0])[0];if(!q)q=(Object.entries(W).find(([w])=>t.includes(w))||[0,1])[1];
-    if(!await op('cart.add',{item:hit[1],qty:q}))return;modal('');toast(`В заявку добавлено: ${ITEMS.find(i=>i.id===hit[1]).n} × ${q}`);break}
+  case'sos':{
+    if(!navigator.onLine||FIELD_DISCONNECTED){toast('SOS требует подключения к серверу. При непосредственной опасности звоните 112.',1);return}
+    const mo=M.shift&&M.screen==='timer'?OBJ(M.shift.objId):MO();
+    modal('<h2>SOS / Авария</h2><p>'+esc(short(mo))+'. Сигнал появится в офисе. Положение устройства добавится, если доступна геолокация.</p>'
+      +'<div class="acts">'+closeBtn+'<button class="btn dng" data-a="sosGo" data-property="'+mo.id+'">Отправить сигнал</button></div>');
+    return}
+  case'sosGo':{
+    if(fmBusy)return;
+    fmBusy=true;
+    try{
+      const mo=OBJ(+d.property),p=await getPos(mo,true);
+      if(!await op('sos',{property:mo.id,...p}))return;
+      modal('');toast('Сигнал отправлен в офис');
+    }finally{fmBusy=false}
+    break}
   }
   render()}
 
@@ -884,7 +948,12 @@ async function act(a,d){
 document.addEventListener('click',e=>{
   if(e.target.classList&&e.target.classList.contains('ov')){modal('');return}
   const el=e.target.closest('[data-a]');if(el)act(el.dataset.a,el.dataset)});
-document.addEventListener('keydown',e=>{if(e.key==='Escape')modal('');if(e.key==='Enter'&&e.target.closest&&e.target.closest('.login')){const b=document.querySelector('.login .btn.pri');if(b)b.click()}});
+document.addEventListener('keydown',e=>{
+  if(e.key==='Escape')modal('');
+  if(e.key!=='Enter')return;
+  if(e.target.id==='fm-code')$('[data-a="fmCode"]')?.click();
+  if(e.target.closest?.('.login'))$('.login .btn.pri')?.click();
+});
 document.addEventListener('submit',e=>{
   if(e.target.id!=='dashboard-filters')return;
   e.preventDefault();applyDashboardFilters(e.target);
@@ -899,6 +968,7 @@ document.addEventListener('change',async e=>{
   if(e.target.id==='a_item'){fillEstimateItem();return}
   const c=e.target.dataset.c;if(!c)return;const v=e.target.value,o=O();
   if(c==='gps'){M.useGps=e.target.checked}
+  else if(c==='gpsReminders'){M.reminders=e.target.checked;if(M.reminders)M.useGps=true}
   else if(c==='fmgr')S.fmgr=v;else if(c==='fst')S.fst=v;else if(c==='q')S.q=v;else if(c==='bi')S.bi=v;
   else if(c==='shiftUser'||c==='shiftObject'||c==='shiftDate')S[c]=v;
   else if(c==='cfgTemplateName')return;
@@ -951,6 +1021,7 @@ setInterval(()=>{const w=$('#wt');if(w)w.textContent=hms(shiftSec())},1000);
 /* несколько пользователей: подтягиваем чужие изменения, когда сами ничего не правим */
 setInterval(async()=>{
   if(ROLE==='foreman'&&FIELD_QUEUE.length){if(!FIELD_QUEUE[0].error)void syncForeman();return}
+  if(ME&&navigator.onLine&&document.querySelector('.field-panel')){void refreshOpenField();return}
   if(!ME||drag||!navigator.onLine||document.querySelector('#modal .ov')||/INPUT|SELECT|TEXTAREA/.test((document.activeElement||{}).tagName||''))return;
   try{
     const {r,j}=await api('/api/version');

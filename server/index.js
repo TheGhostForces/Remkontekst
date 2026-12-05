@@ -16,6 +16,7 @@ const { initializeTemplates } = require('./project-templates');
 const { loadSettings } = require('./settings');
 const { loadEstimateCatalog, loadVersions } = require('./estimate-versions');
 const files = require('./files');
+const push = require('./push');
 
 const q = (s, p) => pool.query(s, p).then(r => r.rows);
 const sleep = ms => new Promise(r => setTimeout(r, ms));
@@ -37,6 +38,8 @@ async function init() {
     console.log('Демо-данные загружены в БД');
   }
   await initializeTemplates(pool);
+  try { await push.initializePush(q); }
+  catch { console.error('Уведомления отключены: проверьте WEB_PUSH_CONTACT и настройки базы'); }
 }
 
 const app = express();
@@ -46,7 +49,7 @@ app.use((req, res, next) => {
   res.setHeader('X-Content-Type-Options', 'nosniff');
   res.setHeader('X-Frame-Options', 'DENY');
   res.setHeader('Referrer-Policy', 'same-origin');
-  res.setHeader('Content-Security-Policy', "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src https://fonts.gstatic.com; img-src 'self' data: blob: " + mapConfig.origin + "; connect-src 'self'; frame-ancestors 'none'");
+  res.setHeader('Content-Security-Policy', "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src https://fonts.gstatic.com; img-src 'self' data: blob: " + mapConfig.origin + "; media-src 'self' blob:; connect-src 'self'; frame-ancestors 'none'");
   next();
 });
 const csrf = (req, res, next) => (req.method === 'GET' || req.headers['x-rk'] ? next() : res.status(403).json({ error: 'Запрос отклонён' }));
@@ -146,6 +149,15 @@ app.get('/api/properties/:id/estimate-versions',auth.authenticate,wrap(async(req
 }));
 
 app.get('/api/state', auth.authenticate, wrap(async (req, res) => res.set('Cache-Control', 'no-store').json(await loadState(scope(req.user)))));
+app.get('/api/push/key',auth.authenticate,wrap(async(req,res)=>res.set('Cache-Control','no-store').json({key:push.publicKey(req.user)})));
+app.post('/api/push/subscription',auth.authenticate,express.json({limit:'5kb'}),wrap(async(req,res)=>{
+  if(!await push.saveSubscription(q,req.user,req.body))throw new Err('Уведомления недоступны для этой подписки');
+  res.json({ok:true});
+}));
+app.delete('/api/push/subscription',auth.authenticate,express.json({limit:'5kb'}),wrap(async(req,res)=>{
+  await push.removeSubscription(q,req.user,req.body?.endpoint);
+  res.json({ok:true});
+}));
 app.get('/api/version', auth.authenticate, wrap(async (_, res) => res.json({ version: ((await q("SELECT value FROM app_meta WHERE key='version'"))[0] || {}).value || '0' })));
 app.post('/api/op', auth.authenticate, express.json({ limit: '1mb' }), wrap(async (req, res) => {
   const { op, args, offline } = req.body || {};
@@ -181,18 +193,40 @@ app.get('/api/field/:property/:kind/:target',auth.authenticate,wrap(async(req,re
   if(!result)throw new Err('Задача или фото не найдены',404);
   res.set('Cache-Control','no-store').json(result);
 }));
-app.post('/api/field/:property/report/:target',auth.authenticate,
-  (req,res,next)=>fieldRoles.includes(req.user.role)?next():res.status(403).json({error:'Недостаточно прав'}),
-  express.raw({type:'multipart/form-data',limit:'26mb'}),wrap(async(req,res)=>{
-    let form;
-    try { form=await new Response(req.body,{headers:{'Content-Type':req.get('Content-Type')}}).formData(); }
-    catch { throw new Err('Не удалось прочитать отчёт'); }
-    const video=form.get('video'),body=form.get('body')??'';
-    if(video!==null&&(typeof video.arrayBuffer!=='function'||!video.size))throw new Err('Видео пустое или отсутствует');
-    const bytes=video?Buffer.from(await video.arrayBuffer()):undefined;
-    const result=await apply(req.user,req.ip2,'field.add',{...req.params,kind:'report',body},undefined,bytes);
-    res.json(result);
-  }));
+const fieldOnly=(req,res,next)=>fieldRoles.includes(req.user.role)?next():res.status(403).json({error:'Недостаточно прав'});
+const multipart=express.raw({type:'multipart/form-data',limit:'26mb'});
+async function readMediaForm(req) {
+  try { return await new Response(req.body,{headers:{'Content-Type':req.get('Content-Type')}}).formData(); }
+  catch { throw new Err('Не удалось прочитать вложение'); }
+}
+function readFormJson(form,key) {
+  if(!form.has(key))return undefined;
+  try {
+    const data=JSON.parse(form.get(key));
+    if(!data||typeof data!=='object'||Array.isArray(data))throw new Error();
+    return data;
+  } catch { throw new Err('Некорректные данные вложения'); }
+}
+async function attachment(form,key) {
+  const file=form.get(key);
+  if(!file?.size||typeof file.arrayBuffer!=='function')throw new Err('Прикрепите файл');
+  return Buffer.from(await file.arrayBuffer());
+}
+app.post('/api/field/:property/report/:target',auth.authenticate,fieldOnly,multipart,wrap(async(req,res)=>{
+  const form=await readMediaForm(req);
+  const offline=readFormJson(form,'offline');
+  const bytes=await attachment(form,'video');
+  const result=await apply(req.user,req.ip2,'field.add',{...req.params,kind:'report',body:form.get('body')??'',videoOnly:true},offline,bytes);
+  res.json(offline?{result,state:await loadState(scope(req.user))}:result);
+}));
+app.post('/api/field-media',auth.authenticate,fieldOnly,multipart,wrap(async(req,res)=>{
+  const form=await readMediaForm(req), name=form.get('op');
+  if(!['field.add','fieldJob.media','stock.writeoff','inventory.check'].includes(name))throw new Err('Операция недоступна с вложением');
+  const args=readFormJson(form,'args');
+  const offline=readFormJson(form,'offline');
+  const result=await apply(req.user,req.ip2,name,args,offline,await attachment(form,'media'));
+  res.json({result,state:await loadState(scope(req.user))});
+}));
 app.post('/api/files', auth.authenticate, express.raw({ type: () => true, limit: '15mb' }), wrap(files.upload));
 app.get('/api/files/:id', auth.authenticate, wrap(files.download));
 app.post('/api/reset', auth.authenticate, wrap(async (req, res) => {
@@ -205,7 +239,11 @@ app.use((err, req, res, next) => { if (err && err.type === 'entity.too.large') r
 const PUB = fs.existsSync(path.join(__dirname, 'public')) ? path.join(__dirname, 'public') : path.join(__dirname, '..', 'public');
 app.get('/timeline.js', (req,res) => res.sendFile(path.join(__dirname,'timeline.js')));
 app.use('/vendor/leaflet',express.static(path.join(__dirname,'node_modules','leaflet','dist')));
+app.use('/vendor/zxing',express.static(path.join(__dirname,'node_modules','@zxing','browser','umd')));
 app.use(express.static(PUB));
 
-init().then(() => app.listen(process.env.PORT || 3000, () => console.log('РемКонтекст: http://localhost:' + (process.env.PORT || 3000))))
+init().then(() => {
+  app.listen(process.env.PORT || 3000, () => console.log('РемКонтекст: http://localhost:' + (process.env.PORT || 3000)));
+  setInterval(()=>push.deliverPush().catch(error=>console.error('Не удалось обработать очередь SOS',error.code)),2000).unref();
+})
   .catch(e => { console.error('Не удалось запустить сервер', e); process.exit(1); });

@@ -60,7 +60,12 @@ async function storeChecklistPhoto(x, property, buffer) {
   return storeFile(x, property, 'photo', null, format, buffer);
 }
 
-async function storeReportVideo(x, property, buffer) {
+async function storeFieldMedia(x, property, buffer, type) {
+  const image = Buffer.isBuffer(buffer) ? sniff(buffer) : null;
+  if (type!=='video' && image?.[0].startsWith('image/') && buffer.length<=15*1024*1024) {
+    return storeFile(x,property,'photo','Фото'+image[1],image,buffer,true);
+  }
+  if(type==='image')return null;
   if (!Buffer.isBuffer(buffer) || buffer.length < 16 || buffer.length > 25 * 1024 * 1024) return null;
   const mp4=buffer.toString('ascii',4,8)==='ftyp' && buffer.readUInt32BE(0)>=16 && buffer.readUInt32BE(0)<=buffer.length;
   const webm=buffer.readUInt32BE(0)===0x1a45dfa3 && buffer.subarray(0,128).includes(Buffer.from([0x42,0x82,0x84,0x77,0x65,0x62,0x6d]));
@@ -75,7 +80,7 @@ async function storeFile(x, property, kind, title, format, buffer, internal=fals
   x.rollbackFiles.push(() => fs.promises.unlink(target));
   await fs.promises.writeFile(target, buffer, { flag: 'wx' });
   return (await x.q(`INSERT INTO files(property_id,kind,title,mime,size,storage_name,uploaded_by,generated_document,internal_report)
-    VALUES($1,$2,$3,$4,$5,$6,$7,$2='document' AND NOT $8,$8) RETURNING id`, [property, kind, title, format[0], buffer.length, name, x.user.name, internal]))[0];
+    VALUES($1,$2,$3,$4,$5,$6,$7,$2='document' AND NOT $8,$8) RETURNING id,mime`, [property, kind, title, format[0], buffer.length, name, x.user.name, internal]))[0];
 }
 
 async function download(req, res) {
@@ -101,4 +106,4 @@ const wipe = () => {
   fs.mkdirSync(UP, { recursive: true });
   for (const f of fs.readdirSync(UP)) fs.rmSync(path.join(UP, f), { recursive: true, force: true });
 };
-module.exports = { upload, download, wipe, storeChecklistPhoto, storeGeneratedDocument, storeReportVideo, canReadHandover, sniff };
+module.exports = { upload, download, wipe, storeChecklistPhoto, storeGeneratedDocument, storeFieldMedia, canReadHandover, sniff };

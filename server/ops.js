@@ -2,8 +2,9 @@
 /* Операции над данными. Каждая — отдельная транзакция с проверкой роли, прав на объект и бизнес-правил. */
 const crypto = require('crypto');
 const { pool } = require('./db');
-const { storeChecklistPhoto } = require('./files');
+const { storeChecklistPhoto, storeFieldMedia } = require('./files');
 const { fieldRoles, addEntry } = require('./field-notes');
+const { createJob, finishJob, attachJobMedia } = require('./field-jobs');
 const { currentPackage, issueDocuments, signDocument } = require('./handover');
 const { demoMode, phoneForSms, codeDigest, matchesCode } = require('./sms');
 const { settingOperations } = require('./settings');
@@ -11,6 +12,7 @@ const M = require('./model');
 const { pendingPredecessors } = require('./timeline');
 const { readPoint, propertyLocation } = require('./location');
 const { purchasePlan, planSignature } = require('./purchasing');
+const { queueSos } = require('./push');
 
 class Err extends Error { constructor(m, code) { super(m); this.code = code || 400; } }
 const fail = (m, c) => { throw new Err(m, c); };
@@ -20,6 +22,20 @@ const shortAddr = a => a.split(', ').slice(0, 2).join(' ').replace('ул. ', '')
 const num = v => { const n = Number(v); if (!Number.isFinite(n)) fail('Некорректное число'); return n; };
 
 const STAFF = ['director', 'manager'], FIELD = ['director', 'manager', 'foreman'], EST = ['director', 'manager', 'estimator'];
+
+function capturedTime(x, value) {
+  if (!x.offline || value === undefined) return null;
+  const now = Date.now();
+  if (!Number.isSafeInteger(value) || value < now-7*864e5 || value > now+30000) fail('Проверьте время на устройстве');
+  return new Date(Math.min(value,now));
+}
+
+async function stockEvidence(x, property) {
+  if (!x.photo) return null;
+  const file=await storeFieldMedia(x,property,x.photo,'image');
+  if (!file) fail('Прикрепите JPEG, PNG или WebP до 15 МБ',415);
+  return file.id;
+}
 
 /* ---------- общие помощники ---------- */
 async function getProp(x, pid) {
@@ -127,7 +143,10 @@ function validateLocation(validate, ...args) {
 
 /* ---------- операции ---------- */
 const OPS = {
-  'field.add': {roles:fieldRoles,fn:addEntry},
+  'field.add': {roles:fieldRoles,fn:(x,a)=>addEntry(x,a,capturedTime(x,a.capturedAt))},
+  'fieldJob.create': {roles:FIELD,fn:async(x,a)=>createJob(x,await getProp(x,a.property),a)},
+  'fieldJob.complete': {roles:FIELD,fn:async(x,a)=>finishJob(x,await getProp(x,a.property),a)},
+  'fieldJob.media': {roles:FIELD,fn:async(x,a)=>attachJobMedia(x,await getProp(x,a.property),a)},
   ...settingOperations,
   'property.create': { roles: STAFF, fn: async (x, a) => {
     const addr = String(a.addr || '').trim(), client = String(a.client || '').trim(), phone = String(a.phone || '').trim();
@@ -371,6 +390,7 @@ const OPS = {
   } },
 
   'cart.add': { roles: ['director', 'manager', 'buyer', 'foreman'], fn: async (x, a) => {
+    if (a.property !== undefined) await getProp(x, a.property);
     const it = (await x.q('SELECT id FROM items WHERE id=$1 AND stocked', [+a.item]))[0]; if (!it) fail('Материал не найден в справочнике');
     const q = num(a.qty); if (q <= 0 || q > 10000) fail('Количество от 1 до 10000');
     await x.q('INSERT INTO cart_items(item_id,quantity,author) VALUES($1,$2,$3)', [it.id, q, x.user.name]);
@@ -461,24 +481,34 @@ const OPS = {
     const p = await getProp(x, a.property);
     const row = (await x.q("SELECT id, quantity FROM warehouse_inventory WHERE item_id=$1 AND location_type='object' AND location_id=$2 FOR UPDATE", [+a.item, p.id]))[0];
     if (!row || +row.quantity <= 0) fail('На объекте нет остатка');
+    if (a.expected!==undefined&&num(a.expected)!==+row.quantity) fail('Остаток изменился. Проверьте материал и повторите списание',409);
     const take = a.all ? +row.quantity : Math.min(1, +row.quantity);
+    const evidence = await stockEvidence(x,p.id);
     await x.q('UPDATE warehouse_inventory SET quantity=quantity-$1 WHERE id=$2', [take, row.id]);
-    await x.q("INSERT INTO transactions(item_id,warehouse_id,property_id,quantity,op_type,task_name,author_id,op_time,unit_cost_at_writeoff) VALUES($1,$2,$3,$4,'writeoff_manual','Ручное списание',$5,to_char(now(),'HH24:MI'),(SELECT avg_purchase_price FROM items WHERE id=$1))", [+a.item, row.id, p.id, -take, x.user.uid]);
+    await x.q("INSERT INTO transactions(item_id,warehouse_id,property_id,quantity,op_type,task_name,author_id,op_time,unit_cost_at_writeoff,evidence_file_id) VALUES($1,$2,$3,$4,'writeoff_manual','Ручное списание',$5,to_char(now(),'HH24:MI'),(SELECT avg_purchase_price FROM items WHERE id=$1),$6)", [+a.item, row.id, p.id, -take, x.user.uid,evidence]);
     return { zero: +row.quantity - take <= 0 };
   } },
   'inventory.check': { roles: FIELD, fn: async (x, a) => {
     const p = await getProp(x, a.property); const diffs = [];
-    if (!Array.isArray(a.counts)) fail('Нет данных пересчёта');
+    if (!Array.isArray(a.counts)||(!a.counts.length&&!x.photo)||a.counts.length>1000) fail('Нет данных пересчёта');
+    const evidence = await stockEvidence(x,p.id);
+    const seen=new Set();
     for (const c of a.counts) {
-      const counted = num(c.qty); if (counted < 0) fail('Количество не может быть отрицательным');
-      const row = (await x.q("SELECT id, quantity FROM warehouse_inventory WHERE item_id=$1 AND location_type='object' AND location_id=$2 FOR UPDATE", [+c.item, p.id]))[0];
+      const item=Number(c?.item);
+      if(!Number.isInteger(item)||item<1||item>2147483647||seen.has(item))fail('Проверьте список материалов');
+      seen.add(item);
+      const counted = num(c.qty); if (c.qty===''||c.qty===null||counted<0||counted>10000000) fail('Некорректное количество материала');
+      const row = (await x.q("SELECT w.id,w.quantity FROM warehouse_inventory w JOIN items i ON i.id=w.item_id WHERE i.stocked AND w.item_id=$1 AND w.location_type='object' AND w.location_id=$2 FOR UPDATE", [item, p.id]))[0];
+      if(!row&&!(await x.q('SELECT 1 FROM items WHERE id=$1 AND stocked',[item])).length)fail('Материал не найден',404);
       const sys = row ? +row.quantity : 0, diff = Math.round((counted - sys) * 100) / 100;
+      if(c.expected!==undefined&&num(c.expected)!==sys)fail('Остатки изменились. Пересчитайте материалы ещё раз',409);
       if (diff !== 0) {
         await upsertInv(x, +c.item, 'object', p.id, diff);
-        await x.q("INSERT INTO transactions(item_id,warehouse_id,property_id,quantity,op_type,task_name,author_id,op_time) VALUES($1,$2,$3,$4,'inventory','Инвентаризация',$5,to_char(now(),'HH24:MI'))", [+c.item, row ? row.id : null, p.id, diff, x.user.uid]);
+        await x.q("INSERT INTO transactions(item_id,warehouse_id,property_id,quantity,op_type,task_name,author_id,op_time,evidence_file_id) VALUES($1,$2,$3,$4,'inventory','Инвентаризация',$5,to_char(now(),'HH24:MI'),$6)", [item,row?.id??null,p.id,diff,x.user.uid,evidence]);
         diffs.push({ item: +c.item, system: sys, counted });
       }
     }
+    if(evidence)await x.q('INSERT INTO inventory_evidence(file_id,property_id) VALUES($1,$2)',[evidence,p.id]);
     await x.event(p.id, diffs.length ? `Инвентаризация: расхождений ${diffs.length}` : 'Инвентаризация: расхождений нет');
     if (diffs.length) await x.notify(p.id, 'warn', `Инвентаризация ${shortAddr(p.address)}: расхождений ${diffs.length}`);
     return { diffs };
@@ -490,9 +520,13 @@ const OPS = {
     if(p.location_source==='unverified'||p.lat===null||p.lng===null)fail('Попросите менеджера указать точку объекта в паспорте');
     const point=validateLocation(readPoint,a.lat,a.lng);
     if(!point)fail('Не удалось получить координаты устройства');
+    const captured=capturedTime(x,a.capturedAt);
+    if(captured&&(await x.q('SELECT 1 FROM shifts WHERE user_id=$1 AND ended_at>$2 LIMIT 1',[x.user.uid,captured])).length)fail('Это время пересекается с учтённой сменой',409);
     const dist=M.haversine(point.lat,point.lng,+p.lat,+p.lng), ok=dist<=M.GEOZONE_M;
-    await x.q('INSERT INTO shifts(user_id,property_id,start_lat,start_lng,start_dist_m,hourly_rate_at_start,target_lat,target_lng) VALUES($1,$2,$3,$4,$5,(SELECT hourly_rate FROM users WHERE id=$1),$6,$7)',
-      [x.user.uid,p.id,point.lat,point.lng,dist,p.lat,p.lng]);
+    await x.q(`INSERT INTO shifts(user_id,property_id,start_lat,start_lng,start_dist_m,hourly_rate_at_start,target_lat,target_lng,started_at)
+      VALUES($1,$2,$3,$4,$5,(SELECT hourly_rate FROM employee_rate_history WHERE user_id=$1 AND effective_at<=coalesce($8,clock_timestamp())
+        ORDER BY effective_at DESC LIMIT 1),$6,$7,coalesce($8,now()))`,
+      [x.user.uid,p.id,point.lat,point.lng,dist,p.lat,p.lng,captured]);
     await x.event(p.id, 'Начало смены');
     if (!ok) await x.notify(p.id, 'warn', `${x.user.name} начал смену вне геозоны объекта ${shortAddr(p.address)}: ${dist} м (допустимо ${M.GEOZONE_M} м)`);
     return { inZone: ok, dist };
@@ -500,12 +534,16 @@ const OPS = {
   'shift.end': { roles: ['foreman'], fn: async (x, a) => {
     const s = (await x.q('SELECT s.*, p.lat plat, p.lng plng, p.address, p.location_source FROM shifts s JOIN properties p ON p.id=s.property_id WHERE s.user_id=$1 AND s.ended_at IS NULL', [x.user.uid]))[0];
     if (!s) fail('Смена не начата');
+    if (a.property!==undefined&&Number(a.property)!==s.property_id)fail('На этом объекте нет открытой смены',409);
+    await getProp(x,s.property_id);
     const point=validateLocation(readPoint,a.lat,a.lng);
     if(!point)fail('Не удалось получить координаты устройства');
     const anchorLat=s.target_lat??(s.location_source==='unverified'?null:s.plat);
     const anchorLng=s.target_lng??(s.location_source==='unverified'?null:s.plng);
     const dist=anchorLat===null||anchorLng===null?null:M.haversine(point.lat,point.lng,+anchorLat,+anchorLng);
-    await x.q('UPDATE shifts SET ended_at=now(), end_lat=$1, end_lng=$2, end_dist_m=$3 WHERE id=$4',[point.lat,point.lng,dist,s.id]);
+    const captured=capturedTime(x,a.capturedAt);
+    if(captured&&captured<new Date(s.started_at))fail('Окончание смены раньше её начала',409);
+    await x.q('UPDATE shifts SET ended_at=coalesce($5,now()), end_lat=$1, end_lng=$2, end_dist_m=$3 WHERE id=$4',[point.lat,point.lng,dist,s.id,captured]);
     await x.event(s.property_id, 'Конец смены');
     if (dist > M.GEOZONE_M) await x.notify(s.property_id, 'warn', `${x.user.name} закрыл смену вне объекта ${shortAddr(s.address)}: ${dist} м`);
     return { inZone: dist===null?null:dist<=M.GEOZONE_M, dist };
@@ -515,6 +553,7 @@ const OPS = {
     const point=validateLocation(readPoint,a.lat,a.lng);
     await x.notify(p.id,'sos',`SOS · ${p.address} · ${x.user.name}${point?` · геопозиция ${point.lat}, ${point.lng}`:' · координаты устройства не получены'}`);
     await x.event(p.id, 'Сигнал SOS из мобильного приложения');
+    await queueSos(x);
   } },
 
   'cr.propose': { roles: STAFF, fn: async (x, a) => {
@@ -609,11 +648,12 @@ const OPS = {
   } },
 };
 
-const offlineOps = new Set(['checklist.photo', 'checklist.toggle', 'task.complete', 'stock.writeoff']);
+const offlineOps = new Set(['checklist.photo','checklist.toggle','task.complete','stock.writeoff','fieldJob.create',
+  'fieldJob.complete','fieldJob.media','field.add','cart.add','inventory.check','shift.start','shift.end']);
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 async function apply(user, ip, name, args, offline, photo) {
-  const def = OPS[name];
+  const def = Object.hasOwn(OPS,name) ? OPS[name] : null;
   if (!def) fail('Неизвестная операция', 404);
   if (!def.roles.includes(user.role)) fail('Недостаточно прав для этого действия', 403);
   if (offline !== undefined) {
@@ -628,7 +668,7 @@ async function apply(user, ip, name, args, offline, photo) {
   try {
     await c.query('BEGIN'); await c.query('SELECT pg_advisory_xact_lock(42)');
     const today = (await c.query("SELECT to_char(current_date,'YYYY-MM-DD') d")).rows[0].d;
-    const x = { c, user, ip, today, photo, rollbackFiles, fail };
+    const x = { c, user, ip, today, photo, offline, rollbackFiles, fail };
     if (user.role!=='client') {
       const {rows:[current]}=await c.query('SELECT active,auth_version FROM users WHERE id=$1',[user.uid]);
       if (!current?.active||current.auth_version!==(user.rev??0)) fail('Сессия истекла. Войдите снова',401);

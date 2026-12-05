@@ -286,6 +286,45 @@ CREATE TABLE IF NOT EXISTS field_entries (
 );
 CREATE INDEX IF NOT EXISTS ix_field_entries_task ON field_entries(property_id,kind,task_id,id DESC);
 CREATE INDEX IF NOT EXISTS ix_field_entries_photo ON field_entries(property_id,photo_id,id DESC);
+ALTER TABLE field_entries ADD COLUMN IF NOT EXISTS occurred_at timestamptz;
+
+CREATE TABLE IF NOT EXISTS field_jobs (
+  id uuid PRIMARY KEY,
+  property_id int NOT NULL REFERENCES properties(id) ON DELETE CASCADE,
+  kind text NOT NULL CHECK (kind IN ('assignment','defect')),
+  title text NOT NULL CHECK (length(title) BETWEEN 3 AND 1000),
+  work_date date NOT NULL,
+  created_by int NOT NULL REFERENCES users(id),
+  completed_at timestamptz
+);
+CREATE INDEX IF NOT EXISTS ix_field_jobs_property ON field_jobs(property_id,work_date,id);
+CREATE TABLE IF NOT EXISTS field_job_media (
+  job_id uuid NOT NULL REFERENCES field_jobs(id) ON DELETE CASCADE,
+  file_id int NOT NULL REFERENCES files(id) ON DELETE CASCADE,
+  PRIMARY KEY (job_id,file_id)
+);
+
+ALTER TABLE items ADD COLUMN IF NOT EXISTS barcode text;
+CREATE UNIQUE INDEX IF NOT EXISTS ix_items_barcode ON items(lower(barcode)) WHERE barcode IS NOT NULL;
+ALTER TABLE transactions ADD COLUMN IF NOT EXISTS evidence_file_id int REFERENCES files(id) ON DELETE SET NULL;
+CREATE TABLE IF NOT EXISTS inventory_evidence (
+  file_id int PRIMARY KEY REFERENCES files(id) ON DELETE CASCADE,
+  property_id int NOT NULL REFERENCES properties(id) ON DELETE CASCADE,
+  created_at timestamptz NOT NULL DEFAULT now()
+);
+CREATE TABLE IF NOT EXISTS push_subscriptions (
+  endpoint text PRIMARY KEY,
+  user_id int NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  auth_version int NOT NULL,
+  keys jsonb NOT NULL
+);
+CREATE TABLE IF NOT EXISTS push_deliveries (
+  id bigserial PRIMARY KEY,
+  endpoint text NOT NULL REFERENCES push_subscriptions(endpoint) ON DELETE CASCADE,
+  attempts int NOT NULL DEFAULT 0,
+  available_at timestamptz NOT NULL DEFAULT now(),
+  expires_at timestamptz NOT NULL DEFAULT now()+interval '10 minutes'
+);
 
 ALTER TABLE files ADD COLUMN IF NOT EXISTS generated_document boolean NOT NULL DEFAULT false;
 
@@ -332,6 +371,27 @@ ALTER TABLE shifts ADD COLUMN IF NOT EXISTS target_lat numeric(9,6);
 ALTER TABLE shifts ADD COLUMN IF NOT EXISTS target_lng numeric(9,6);
 
 ALTER TABLE shifts ADD COLUMN IF NOT EXISTS hourly_rate_at_start numeric(10,2);
+CREATE TABLE IF NOT EXISTS employee_rate_history (
+  user_id int NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  effective_at timestamptz NOT NULL,
+  hourly_rate numeric(10,2),
+  PRIMARY KEY (user_id,effective_at)
+);
+INSERT INTO employee_rate_history(user_id,effective_at,hourly_rate)
+SELECT id,'-infinity',hourly_rate FROM users ON CONFLICT DO NOTHING;
+CREATE OR REPLACE FUNCTION record_employee_rate() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+  IF TG_OP='INSERT' THEN
+    INSERT INTO employee_rate_history VALUES(NEW.id,'-infinity',NEW.hourly_rate);
+  ELSIF OLD.hourly_rate IS DISTINCT FROM NEW.hourly_rate THEN
+    INSERT INTO employee_rate_history VALUES(NEW.id,clock_timestamp(),NEW.hourly_rate);
+  END IF;
+  RETURN NEW;
+END
+$$;
+DROP TRIGGER IF EXISTS employee_rate_changed ON users;
+CREATE TRIGGER employee_rate_changed AFTER INSERT OR UPDATE OF hourly_rate ON users
+FOR EACH ROW EXECUTE FUNCTION record_employee_rate();
 ALTER TABLE transactions ADD COLUMN IF NOT EXISTS unit_cost_at_writeoff numeric(12,2);
 
 ALTER TABLE suppliers ADD COLUMN IF NOT EXISTS email text;

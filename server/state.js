@@ -83,7 +83,7 @@ async function loadState(scope) {
     q('SELECT * FROM claims WHERE property_id=ANY($1) ORDER BY id', [ids]),
     q('SELECT * FROM change_requests WHERE property_id=ANY($1)', [ids]),
     q(`SELECT f.id, f.property_id, f.title, f.mime, f.size, f.created_at::date::text d FROM files f
-      WHERE f.kind='document' AND f.property_id=ANY($1) AND ($2 OR NOT f.generated_document)
+      WHERE f.kind='document' AND NOT f.internal_report AND f.property_id=ANY($1) AND ($2 OR NOT f.generated_document)
       AND NOT EXISTS (SELECT 1 FROM handover_packages h WHERE h.property_id=f.property_id AND h.superseded_at IS NULL
         AND f.id IN (h.draft_file_id,h.signed_file_id,h.warranty_file_id)) ORDER BY f.id`, [ids, canReadHandover(scope.role)]),
     canReadHandover(scope.role) ? q(`SELECT property_id, handover_date::text date, draft_file_id, signed_file_id, warranty_file_id, signature_mode
@@ -136,7 +136,7 @@ async function loadState(scope) {
       verLabel: active ? active.version_no : '1.0',
       verId: active?.id??null,
       ver: (E[p.id] || []).filter(e => e.status === 'archived').map(e => ({ id:e.id, v:e.version_no, total:+e.total_amount, d:off(e.created_on) })),
-      photos: (PH[p.id] || []).map(x => ({ room: x.room, phase: x.phase, d: off(x.photo_date), h: x.hue || 0, file: x.file_id })),
+      photos: (PH[p.id] || []).map(x => ({ id:x.id, room: x.room, phase: x.phase, d: off(x.photo_date), h: x.hue || 0, file: x.file_id })),
       docs: (DC[p.id] || []).map(d => ({ id: d.id, title: d.title, mime: d.mime, size: d.size, d: d.d })),
       tl: (TL[p.id] || []).map(e => ({ d: off(e.event_date), h: e.event_time, who: e.actor, txt: e.event_text, ip: e.ip })),
       claims: (CL[p.id] || []).map(c => ({ id: c.id, text: c.claim_text, status: c.status, t0: +c.created_ms, react: c.reaction_time, reactMs: c.reaction_ms == null ? null : +c.reaction_ms })),

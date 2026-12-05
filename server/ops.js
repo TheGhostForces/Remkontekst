@@ -3,6 +3,7 @@
 const crypto = require('crypto');
 const { pool } = require('./db');
 const { storeChecklistPhoto } = require('./files');
+const { fieldRoles, addEntry } = require('./field-notes');
 const { currentPackage, issueDocuments, signDocument } = require('./handover');
 const { demoMode, phoneForSms, codeDigest, matchesCode } = require('./sms');
 const { settingOperations } = require('./settings');
@@ -126,6 +127,7 @@ function validateLocation(validate, ...args) {
 
 /* ---------- операции ---------- */
 const OPS = {
+  'field.add': {roles:fieldRoles,fn:addEntry},
   ...settingOperations,
   'property.create': { roles: STAFF, fn: async (x, a) => {
     const addr = String(a.addr || '').trim(), client = String(a.client || '').trim(), phone = String(a.phone || '').trim();

@@ -181,6 +181,12 @@ h1{font-size:22px}h2{font-size:16px}h3{font-size:14px}
 @media(max-width:900px){.office{grid-template-columns:1fr}.side{flex-direction:row;overflow:auto;padding:6px}.side .me{display:none}.side button{white-space:nowrap}.content{padding:14px}.g2,.g3{grid-template-columns:1fr}.phone{width:100%;height:calc(100vh - 56px);max-height:none;border-width:0;border-radius:0}.stage{padding:0}}
 @media(prefers-reduced-motion:reduce){*{animation:none!important}}
 @media print{body *{visibility:hidden}.mod,.mod *{visibility:visible}.mod{position:fixed;inset:0;max-height:none;width:100%}.acts{display:none}}
+.field-actions{display:flex;flex-wrap:wrap;gap:8px;margin:8px 0}
+.field-entries{max-height:42vh;overflow:auto;margin:8px 0}
+.field-entry{padding:9px 0;border-bottom:1px solid var(--line)}
+.field-text{white-space:pre-wrap;overflow-wrap:anywhere;margin-top:3px}
+.field-entry video{display:block;width:100%;max-height:230px;margin-top:8px}
+.field-panel [hidden]{display:none}
 </style>
 <link rel="manifest" href="/manifest.webmanifest">
 <link rel="apple-touch-icon" href="/icons/proplus-192.png">
@@ -198,6 +204,7 @@ h1{font-size:22px}h2{font-size:16px}h3{font-size:14px}
 <script src="/settings.js"></script>
 <script src="/timeline.js"></script>
 <script src="/project-work.js"></script>
+<script src="/field-notes.js"></script>
 <script>
 'use strict';
 /* ===== утилиты ===== */
@@ -333,7 +340,7 @@ function vPassport(){
         <div class="right"><b>${rub(x.pct/100*total)}</b>${i===next&&canPay()?`<div><button class="btn sm" data-a="pay" data-no="${x.no}">Отметить оплату</button></div>`:''}</div></div>`).join('')}</div>
       <div class="hd sm"><span class="muted">Оплачено</span><b>${rub(paidSum(o))}</b><span class="sp"></span><span class="muted">Долг по срокам</span><b style="color:${debtOf(o)?'var(--alarm)':'inherit'}">${rub(debtOf(o))}</b></div></div>
     <div class="card"><div class="hd"><h2>Фото</h2><span class="sp"></span>${['director','manager'].includes(ROLE)?`<button class="btn sm" data-a="upPhoto">${ic('cam',15)}Загрузить</button>`:''}<div class="seg2" style="background:var(--bg)">${phases.map(f=>`<button class="${S.ptab===f?'on':''}" data-a="ptab" data-v="${f}" style="color:var(--ink)">${f}</button>`).join('')}</div></div>
-      <div class="photos">${o.photos.filter(x=>x.phase===S.ptab).map(x=>`<div class="ph" style="--h:${x.h}">${x.file?`<a href="/api/files/${x.file}" target="_blank" rel="noopener"><img src="/api/files/${x.file}" alt="${esc(x.room)}" loading="lazy"></a>`:''}<em>${fd(x.d)}</em><span>${esc(x.room)}</span></div>`).join('')||'<div class="empty" style="grid-column:1/-1">Нет фото этого этапа. Прораб загружает их из «Прораб+», менеджер — кнопкой «Загрузить».</div>'}</div></div>
+      <div class="photos">${o.photos.filter(x=>x.phase===S.ptab).map(x=>`<div><div class="ph" style="--h:${x.h}">${x.file?`<a href="/api/files/${x.file}" target="_blank" rel="noopener"><img src="/api/files/${x.file}" alt="${esc(x.room)}" loading="lazy"></a>`:''}<em>${fd(x.d)}</em><span>${esc(x.room)}</span></div>${x.file?`<div class="field-actions">${fieldButton(o,'photo',x.id,'Чат по фото',x.room)}</div>`:''}</div>`).join('')||'<div class="empty" style="grid-column:1/-1">Нет фото этого этапа. Прораб загружает их из «Прораб+», менеджер — кнопкой «Загрузить».</div>'}</div></div>
   </div>
   <div class="grid g2" style="margin-top:16px">
     <div class="card"><div class="hd"><h2>Документы</h2><span class="sp"></span>${['director','manager','estimator'].includes(ROLE)?`<button class="btn sm" data-a="upDoc">${ic('plus',15)}Загрузить</button>`:''}</div>
@@ -488,20 +495,24 @@ function mFeed(){const Ls=DB.objs;const od=Ls.reduce((a,o)=>a+overdue(o).length,
   <button class="mbtn dng" data-a="sos">SOS / Авария</button>`}
 function mObj(){const o=MO();const m=sched(o);
   const T=Timeline.hierarchy(o.tasks).filter(({task})=>task.status!=='done').sort((a,b)=>m[a.task.k].s-m[b.task.k].s);
+  const completed=o.tasks.filter(t=>t.status==='done');
   return`<div class="ptitle"><h1>${esc(short(o))}</h1><button class="round sm" data-a="voice" aria-label="Голосовой ввод">${ic('mic',20)}</button></div>
   <div class="hd sm">${DB.objs.map(x=>`<button class="btn sm ${x.id===o.id?'pri':''}" data-a="mOpen" data-id="${x.id}">${esc(short(x))}</button>`).join('')}</div>
   <div class="muted sm">Наряд-задание на сегодня · ${fd(0)}</div>
   ${T.map(({task:t,depth})=>{const lock=!canStart(o,t);const f=Math.round(clFrac(t)*100);
-    return`<button class="task ${lock?'lock':''}" style="padding-left:${12+depth*8}px" data-a="mTask" data-k="${t.k}"><span class="cb">${ic('check',18)}</span><div style="flex:1"><b>${depth?'↳ ':''}${esc(t.n)}</b><div class="muted sm">${lock?'Ждёт: '+pending(o,t).map(task=>esc(task.n)).join(', '):'до '+fd(m[t.k].e)+(m[t.k].e<0?' · просрочено':'')}</div>${f?`<div class="bar" style="margin-top:6px"><i style="width:${f}%"></i></div>`:''}</div>${lock?ic('lock'):ic('cam')}</button>`}).join('')||'<div class="empty">Все этапы закрыты. Менеджер может сдавать объект.</div>'}`}
+    return`<button class="task ${lock?'lock':''}" style="padding-left:${12+depth*8}px" data-a="mTask" data-k="${t.k}"><span class="cb">${ic('check',18)}</span><div style="flex:1"><b>${depth?'↳ ':''}${esc(t.n)}</b><div class="muted sm">${lock?'Ждёт: '+pending(o,t).map(task=>esc(task.n)).join(', '):'до '+fd(m[t.k].e)+(m[t.k].e<0?' · просрочено':'')}</div>${f?`<div class="bar" style="margin-top:6px"><i style="width:${f}%"></i></div>`:''}</div>${lock?ic('lock'):ic('cam')}</button>`}).join('')||'<div class="empty">Все этапы закрыты. Менеджер может сдавать объект.</div>'}
+  ${completed.length?`<details class="mcard"><summary>Завершённые этапы</summary><div class="field-actions">${completed.map(t=>`<button class="btn" data-a="mTask" data-k="${t.k}">${esc(t.n)}</button>`).join('')}</div></details>`:''}
+  ${o.photos?.some(p=>p.file)?`<details class="mcard"><summary>Фото объекта</summary><div class="photos">${o.photos.filter(p=>p.file).map(p=>`<div><div class="ph"><a href="/api/files/${p.file}" target="_blank" rel="noopener"><img src="/api/files/${p.file}" loading="lazy" alt="${esc(p.room)}"></a><span>${esc(p.room)}</span></div><div class="field-actions">${fieldButton(o,'photo',p.id,'Чат по фото',p.room)}</div></div>`).join('')}</div></details>`:''}`}
 function mCheck(){const o=MO(),t=TK(o,M.taskK);if(!t)return mObj();
   const children=o.tasks.filter(task=>task.parent===t.k&&task.status!=='done');
-  const ok=t.cl.every(c=>c.done)&&!children.length,lock=!canStart(o,t);
+  const ok=t.cl.every(c=>c.done)&&!children.length,done=t.status==='done',lock=!canStart(o,t);
   return`<div class="ptitle"><button class="round sm" style="background:var(--card);color:var(--ink);border:1px solid var(--line)" data-a="m" data-s="obj" aria-label="Назад">${ic('back',20)}</button><h1>${esc(t.n)}</h1></div>
-  <div class="muted sm">${esc(short(o))} · пока всё не отмечено с фото, этап не сдать</div>
+  <div class="muted sm">${esc(short(o))} · ${done?'этап сдан':'пока всё не отмечено с фото, этап не сдать'}</div>
+  ${taskFieldButtons(o,t)}
   ${lock?`<div class="banner warn" style="margin:0">${ic('lock')}<span class="sm">Сначала закройте: ${pending(o,t).map(task=>esc(task.n)).join(', ')}</span></div>`:''}
-  ${t.cl.map((c,i)=>`<div class="cl"><button class="cb ${c.done?'on':''}" data-a="chk" data-i="${i}" ${c.photo&&!lock?'':'disabled'} aria-label="Отметить">${ic('check',18)}</button><span style="flex:1">${esc(c.t)}</span><button class="cm ${c.photo?'on':''}" data-a="cam" data-i="${i}" aria-label="Сделать фото" ${lock?'disabled':''} style="${c.pendingPhoto||c.photoId?'padding:0;overflow:hidden':''}">${c.pendingPhoto||c.photoId?`<img src="${c.pendingPhoto||'/api/files/'+c.photoId}" alt="" style="width:100%;height:100%;object-fit:cover">`:ic('cam',20)}</button></div>`).join('')}
+  ${t.cl.map((c,i)=>{const photo=o.photos?.find(p=>p.file===c.photoId);return `<div class="cl"><button class="cb ${c.done?'on':''}" data-a="chk" data-i="${i}" ${c.photo&&!lock&&!done?'':'disabled'} aria-label="Отметить">${ic('check',18)}</button><span style="flex:1">${esc(c.t)}</span>${photo?fieldButton(o,'photo',photo.id,'Чат по фото',c.t):''}<button class="cm ${c.photo?'on':''}" data-a="cam" data-i="${i}" aria-label="Сделать фото" ${lock||done?'disabled':''} style="${c.pendingPhoto||c.photoId?'padding:0;overflow:hidden':''}">${c.pendingPhoto||c.photoId?`<img src="${c.pendingPhoto||'/api/files/'+c.photoId}" alt="" style="width:100%;height:100%;object-fit:cover">`:ic('cam',20)}</button></div>`}).join('')}
   ${children.length?`<p class="muted sm">Сначала завершите подзадачи: ${children.map(child=>esc(child.n)).join(', ')}.</p>`:''}
-  <button class="mbtn ok" data-a="submit" ${ok&&!lock?'':'disabled'}>Сдать этап</button>`}
+  ${done?'':`<button class="mbtn ok" data-a="submit" ${ok&&!lock?'':'disabled'}>Сдать этап</button>`}`}
 function mStock(){const o=MO();const b=ST.obj[o.id]||{};
   return`<div class="ptitle"><h1>Склад на объекте</h1></div><div class="hd sm">${DB.objs.map(x=>`<button class="btn sm ${x.id===o.id?'pri':''}" data-a="mOpen" data-id="${x.id}" data-to="stock">${esc(short(x))}</button>`).join('')}</div>
   ${ITEMS.filter(i=>b[i.id]!==undefined).map(i=>`<div class="mcard"><div class="hd"><div style="flex:1"><b>${esc(i.n)}</b><div class="muted sm">Остаток: <b style="color:${b[i.id]?'var(--ink)':'var(--alarm)'}">${num(b[i.id])} ${esc(i.unit)}</b></div></div>
@@ -698,6 +709,7 @@ function render(){
 /* ===== действия ===== */
 const ROOMS=['Кухня','Гостиная','Спальня','Ванная','Коридор','Балкон'];
 async function act(a,d){
+  if(a.startsWith('field')){await fieldAction(a,d);return}
   if(a.startsWith('cfg')){try{await settingsAction(a,d)}catch{toast('Не удалось сохранить изменения',1)}render();return}
   const o=OBJ(S.objId);let r;
   if(['foldEstimate','addLine','addLineGo','estimateArchive','estimateCompare'].includes(a)||a.startsWith('work')){

@@ -1,7 +1,7 @@
 'use strict';
 
-const CACHE = 'remkontekst-shell-v4';
-const ASSETS = ['/', '/vendor/leaflet/leaflet.js', '/vendor/leaflet/leaflet.css', '/dashboard.js', '/dashboard.css', '/offline.js', '/settings.js', '/timeline.js', '/project-work.js', '/manifest.webmanifest', '/icons/proplus-192.png', '/icons/proplus-512.png'];
+const CACHE = 'remkontekst-shell-v5';
+const ASSETS = ['/', '/vendor/leaflet/leaflet.js', '/vendor/leaflet/leaflet.css', '/dashboard.js', '/dashboard.css', '/offline.js', '/settings.js', '/timeline.js', '/project-work.js', '/field-notes.js', '/manifest.webmanifest', '/icons/proplus-192.png', '/icons/proplus-512.png'];
 
 self.addEventListener('install', event => {
   event.waitUntil(caches.open(CACHE).then(async cache => {

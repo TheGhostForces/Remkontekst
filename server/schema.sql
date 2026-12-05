@@ -269,6 +269,23 @@ CREATE TABLE IF NOT EXISTS files (               -- загруженные фо�
   created_at   timestamptz NOT NULL DEFAULT now()
 );
 ALTER TABLE property_photos ADD COLUMN IF NOT EXISTS file_id int REFERENCES files(id) ON DELETE SET NULL;
+ALTER TABLE files ADD COLUMN IF NOT EXISTS internal_report boolean NOT NULL DEFAULT false;
+CREATE TABLE IF NOT EXISTS field_entries (
+  id serial PRIMARY KEY,
+  property_id int NOT NULL REFERENCES properties(id) ON DELETE CASCADE,
+  kind text NOT NULL CHECK(kind IN ('task','photo','report')),
+  task_id int REFERENCES tasks(id) ON DELETE CASCADE,
+  photo_id int REFERENCES property_photos(id) ON DELETE CASCADE,
+  author_id int NOT NULL REFERENCES users(id),
+  body text NOT NULL CHECK(length(body)<=2000),
+  file_id int REFERENCES files(id) ON DELETE SET NULL,
+  created_at timestamptz NOT NULL DEFAULT now(),
+  CHECK ((kind='photo' AND photo_id IS NOT NULL AND task_id IS NULL)
+    OR (kind IN ('task','report') AND task_id IS NOT NULL AND photo_id IS NULL)),
+  CHECK (file_id IS NULL OR kind='report')
+);
+CREATE INDEX IF NOT EXISTS ix_field_entries_task ON field_entries(property_id,kind,task_id,id DESC);
+CREATE INDEX IF NOT EXISTS ix_field_entries_photo ON field_entries(property_id,photo_id,id DESC);
 
 ALTER TABLE files ADD COLUMN IF NOT EXISTS generated_document boolean NOT NULL DEFAULT false;
 

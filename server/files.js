@@ -60,24 +60,40 @@ async function storeChecklistPhoto(x, property, buffer) {
   return storeFile(x, property, 'photo', null, format, buffer);
 }
 
-async function storeFile(x, property, kind, title, format, buffer) {
+async function storeReportVideo(x, property, buffer) {
+  if (!Buffer.isBuffer(buffer) || buffer.length < 16 || buffer.length > 25 * 1024 * 1024) return null;
+  const mp4=buffer.toString('ascii',4,8)==='ftyp' && buffer.readUInt32BE(0)>=16 && buffer.readUInt32BE(0)<=buffer.length;
+  const webm=buffer.readUInt32BE(0)===0x1a45dfa3 && buffer.subarray(0,128).includes(Buffer.from([0x42,0x82,0x84,0x77,0x65,0x62,0x6d]));
+  if (!mp4&&!webm) return null;
+  const format=mp4?['video/mp4','.mp4']:['video/webm','.webm'];
+  return storeFile(x,property,'document','Видео отчёта'+format[1],format,buffer,true);
+}
+
+async function storeFile(x, property, kind, title, format, buffer, internal=false) {
   const name = crypto.randomUUID() + format[1];
   const target = path.join(UP, name);
   x.rollbackFiles.push(() => fs.promises.unlink(target));
   await fs.promises.writeFile(target, buffer, { flag: 'wx' });
-  return (await x.q(`INSERT INTO files(property_id,kind,title,mime,size,storage_name,uploaded_by,generated_document)
-    VALUES($1,$2,$3,$4,$5,$6,$7,$2='document') RETURNING id`, [property, kind, title, format[0], buffer.length, name, x.user.name]))[0];
+  return (await x.q(`INSERT INTO files(property_id,kind,title,mime,size,storage_name,uploaded_by,generated_document,internal_report)
+    VALUES($1,$2,$3,$4,$5,$6,$7,$2='document' AND NOT $8,$8) RETURNING id`, [property, kind, title, format[0], buffer.length, name, x.user.name, internal]))[0];
 }
 
 async function download(req, res) {
   const f = (await pool.query('SELECT * FROM files WHERE id=$1', [+req.params.id])).rows[0];
-  if (!f || (f.generated_document && !canReadHandover(req.user.role)) || !(await access(req.user, f.property_id))) {
+  if (!f || (f.internal_report && !UPLOAD_ROLES.photo.includes(req.user.role)) ||
+      (f.generated_document && !canReadHandover(req.user.role)) || !(await access(req.user, f.property_id))) {
     return res.status(404).json({ error: 'Файл не найден' });
   }
   res.setHeader('Content-Type', f.mime);
   res.setHeader('X-Content-Type-Options', 'nosniff');
-  res.setHeader('Cache-Control', f.generated_document ? 'no-store' : 'private, max-age=86400');
+  res.setHeader('Cache-Control', f.generated_document || f.internal_report ? 'no-store' : 'private, max-age=86400');
   res.setHeader('Content-Disposition', `inline; filename*=UTF-8''${encodeURIComponent(f.title || 'file' + path.extname(f.storage_name))}`);
+  if (f.internal_report) {
+    return new Promise(resolve=>res.sendFile(f.storage_name,{root:UP,cacheControl:false},error=>{
+      if(error&&!res.headersSent)res.status(error.statusCode||404).end();
+      resolve();
+    }));
+  }
   fs.createReadStream(path.join(UP, f.storage_name)).on('error', () => res.status(404).end()).pipe(res);
 }
 // очищаем содержимое, а не сам каталог: в Docker это точка монтирования тома, её удалить нельзя (EBUSY)
@@ -85,4 +101,4 @@ const wipe = () => {
   fs.mkdirSync(UP, { recursive: true });
   for (const f of fs.readdirSync(UP)) fs.rmSync(path.join(UP, f), { recursive: true, force: true });
 };
-module.exports = { upload, download, wipe, storeChecklistPhoto, storeGeneratedDocument, canReadHandover, sniff };
+module.exports = { upload, download, wipe, storeChecklistPhoto, storeGeneratedDocument, storeReportVideo, canReadHandover, sniff };

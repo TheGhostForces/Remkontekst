@@ -5,6 +5,7 @@ const path = require('path');
 const { pool } = require('./db');
 const auth = require('./auth');
 const { loadState } = require('./state');
+const { fieldRoles, positiveId, loadEntries } = require('./field-notes');
 const mapConfig = require('./map-config');
 const { apply, Err } = require('./ops');
 const { purchasePlan, planSignature, loadPurchaseOrder } = require('./purchasing');
@@ -172,6 +173,26 @@ app.post('/api/offline-checklist-photo', auth.authenticate, express.raw({ type: 
     { id, epoch, owner: +owner }, req.body);
   res.json({ result, state: await loadState(scope(req.user)) });
 }));
+app.get('/api/field/:property/:kind/:target',auth.authenticate,wrap(async(req,res)=>{
+  if(!fieldRoles.includes(req.user.role))throw new Err('Недостаточно прав',403);
+  const before=req.query.before===undefined?null:Number(req.query.before);
+  if(before!==null&&!positiveId(before))throw new Err('Неверная страница');
+  const result=await loadEntries(q,req.user,{...req.params,property:Number(req.params.property),target:Number(req.params.target),before});
+  if(!result)throw new Err('Задача или фото не найдены',404);
+  res.set('Cache-Control','no-store').json(result);
+}));
+app.post('/api/field/:property/report/:target',auth.authenticate,
+  (req,res,next)=>fieldRoles.includes(req.user.role)?next():res.status(403).json({error:'Недостаточно прав'}),
+  express.raw({type:'multipart/form-data',limit:'26mb'}),wrap(async(req,res)=>{
+    let form;
+    try { form=await new Response(req.body,{headers:{'Content-Type':req.get('Content-Type')}}).formData(); }
+    catch { throw new Err('Не удалось прочитать отчёт'); }
+    const video=form.get('video'),body=form.get('body')??'';
+    if(video!==null&&(typeof video.arrayBuffer!=='function'||!video.size))throw new Err('Видео пустое или отсутствует');
+    const bytes=video?Buffer.from(await video.arrayBuffer()):undefined;
+    const result=await apply(req.user,req.ip2,'field.add',{...req.params,kind:'report',body},undefined,bytes);
+    res.json(result);
+  }));
 app.post('/api/files', auth.authenticate, express.raw({ type: () => true, limit: '15mb' }), wrap(files.upload));
 app.get('/api/files/:id', auth.authenticate, wrap(files.download));
 app.post('/api/reset', auth.authenticate, wrap(async (req, res) => {

@@ -137,9 +137,13 @@ function showNewTask(o,initialParent){
 }
 
 function showTaskOptions(o,t){
+  if(!t)return;
+  const editable=isStaff()&&!o.handed;
   const canAdd=t.status!=='done';
-  modal(`<h2>${esc(t.n)}</h2><div class="fld"><label for="task-subcontractor">Субподрядчик</label><input class="inp" id="task-subcontractor" maxlength="120" value="${esc(t.subcontractor||'')}"></div>
-    <div class="acts">${closeBtn}${canAdd?`<button class="btn" data-a="workAddTask" data-k="${t.k}">Добавить подзадачу</button>`:''}<button class="btn pri" data-a="workSaveSub" data-k="${t.k}">Сохранить</button></div>`);
+  modal(`<h2>${esc(t.n)}</h2>${taskFieldButtons(o,t)}
+    ${editable?`<div class="fld"><label for="task-subcontractor">Субподрядчик</label><input class="inp" id="task-subcontractor" maxlength="120" value="${esc(t.subcontractor||'')}"></div>`:''}
+    <div class="acts">${closeBtn}${editable&&canAdd?`<button class="btn" data-a="workAddTask" data-k="${t.k}">Добавить подзадачу</button>`:''}
+    ${editable?`<button class="btn pri" data-a="workSaveSub" data-k="${t.k}">Сохранить</button>`:''}</div>`);
 }
 
 const GW=30,GL=270,GROW=64;
@@ -177,7 +181,7 @@ function vGantt(){
           ${t.subcontractor?`<div class="sm muted" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title="${esc(t.subcontractor)}">${esc(t.subcontractor)}</div>`:''}</div>
           <div style="display:flex;flex-direction:column;gap:3px">
             <div class="hd" style="gap:3px"><button class="btn sm" data-a="cycle" data-k="${t.k}" ${movable?'':'disabled'} title="Сменить статус">${flags}</button>
-              ${editable?`<button class="btn sm" data-a="workTaskOptions" data-k="${t.k}" aria-label="Настройки этапа ${esc(t.n)}">⋯</button>`:''}</div>
+              ${editable||canUseField()?`<button class="btn sm" data-a="workTaskOptions" data-k="${t.k}" aria-label="Открыть этап ${esc(t.n)}">⋯</button>`:''}</div>
             ${movable?`<div class="hd" style="gap:3px"><button class="btn sm" data-a="delay" data-k="${t.k}" data-n="-1" aria-label="Раньше на день">−1д</button><button class="btn sm" data-a="delay" data-k="${t.k}" data-n="1" aria-label="Позже на день">+1д</button></div>`:''}
           </div></div>
           <div class="gcell" style="width:${width}px;background:repeating-linear-gradient(90deg,transparent 0 ${GW-1}px,var(--line) ${GW-1}px ${GW}px)">

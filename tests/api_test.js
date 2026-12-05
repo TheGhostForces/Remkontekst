@@ -272,4 +272,46 @@ const JPEG=Buffer.concat([Buffer.from([0xFF,0xD8,0xFF,0xE0]),Buffer.alloc(40,1)]
  const oldLine=view.j?.before?.lines.find(l=>l.stage===ck),newLine=view.j?.after?.lines.find(l=>l.stage===ck);
  ok('compare preserves original quantity and matches the same line',view.s===200&&+oldLine?.qty===2&&+newLine?.qty===3&&oldLine?.lineage===newLine?.lineage&&oldLine?.stage_name==='Проверочная подзадача');
  ok('comparison is restricted to the assigned manager and estimate roles',(await leb.req('GET',historyUrl)).s===404&&(await gpClient.req('GET',historyUrl)).s===403);
+ // Внутренние беседы и отчёты прораба
+ const property=1;
+ const task=(await gro.st()).objs.find(o=>o.id===property).tasks[0].id;
+ const field={property,target:task,kind:'task',body:'Проверка задачи'};
+ const taskUrl=`/api/field/${property}/task/${task}`;
+ const reportUrl=`/api/field/${property}/report/${task}`;
+ const message=await gro.op('field.add',field);
+ const thread=await orl.req('GET',taskUrl);
+ ok('assigned staff can discuss a task',message.s===200&&thread.j?.entries.some(e=>e.id===message.j.result.id&&e.body===field.body),message.j?.error);
+ ok('directors can read task discussions',(await dir.req('GET',taskUrl)).s===200);
+ ok('foreign manager and client cannot read or write messages',
+   (await leb.req('GET',taskUrl)).s===404&&(await leb.op('field.add',field)).s===404&&
+   (await cl.req('GET',taskUrl)).s===403&&(await cl.op('field.add',field)).s===403);
+ ok('task from another property does not open a discussion',(await dir.req('GET',`/api/field/1/task/${childTask?.id}`)).s===404);
+ const gallery=await orl.req('POST','/api/files?property=1&kind=photo&attach=1&room=Test',null,JPEG,{'Content-Type':'image/jpeg'});
+ const photo=(await gro.st()).objs.find(o=>o.id===property).photos.find(p=>p.file===gallery.j?.id)?.id;
+ const photoNote=await orl.op('field.add',{property,target:photo,kind:'photo',body:'Проверка фото'});
+ const photoThread=await gro.req('GET',`/api/field/${property}/photo/${photo}`);
+ ok('photo discussions use a separate history',photoNote.s===200&&photoThread.j?.entries[0]?.body==='Проверка фото'&&
+   photoThread.j.entries.length===1,photoNote.j?.error);
+ const reportForm=(bytes,type)=>{
+   const form=new FormData();
+   form.append('body','Завершили работы за день');
+   form.append('video',new Blob([bytes],{type}),'clip.mp4');
+   return form;
+ };
+ const invalidReport=await gro.req('POST',reportUrl,null,reportForm(JPEG,'video/mp4'));
+ ok('invalid video does not create an entry',invalidReport.s===415&&(await orl.req('GET',reportUrl)).j?.entries.length===0,invalidReport.j?.error);
+ const mp4Header=Buffer.from('00000014667479706d703432000000006d703432','hex');
+ const posted=await gro.req('POST',reportUrl,null,reportForm(mp4Header,'video/mp4'));
+ const reports=await orl.req('GET',reportUrl);
+ const video=reports.j?.entries.find(e=>e.id===posted.j?.id);
+ ok('daily report saves its comment and attachment together',posted.s===200&&video?.file&&video?.body==='Завершили работы за день'&&video?.time,posted.j?.error);
+ const videoUrl=`/api/files/${video?.file}`;
+ const range=await fetch(B+videoUrl,{headers:{Cookie:orl.ck,Range:'bytes=0-7'}});
+ ok('video supports playback ranges and disables caching',range.status===206&&range.headers.get('content-type')==='video/mp4'&&
+   range.headers.get('cache-control')==='no-store'&&Buffer.from(await range.arrayBuffer()).equals(mp4Header.subarray(0,8)));
+ ok('video is private to the assigned staff and absent from the general documents',
+   (await cl.req('GET',videoUrl)).s===404&&(await leb.req('GET',videoUrl)).s===404&&
+   !(await orl.st()).objs.find(o=>o.id===property).docs.some(d=>d.id===video?.file));
+ const earlier=await orl.req('GET',taskUrl+'?before='+message.j?.result?.id);
+ ok('discussion history excludes the cursor entry',earlier.s===200&&earlier.j?.entries.length===0);
  console.log(`pass ${pass}, fail ${bad}`);process.exit(bad?1:0)})();
